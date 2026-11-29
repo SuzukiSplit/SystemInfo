@@ -20,6 +20,10 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用于显示蓝牙开关状态。仅在系统已授予蓝牙权限时读取，不会主动请求授权。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>用于显示加速度计和陀螺仪的实时读数。仅在“传感器”分组刷新时读取，不会后台持续采集。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
