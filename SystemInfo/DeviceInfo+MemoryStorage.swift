@@ -3,7 +3,9 @@ import Darwin
 
 // MARK: - DeviceInfo 扩展：内存细分与存储细分
 //
-// 只用 iOS 16 能用的公开 API。拿不到的项一律返回“不可用”，绝不崩溃、绝不编假数据。
+// 只用 iOS 16 能用的公开 API。
+// 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
+// “不可用”只留给真正没有这项能力/接口的情况（如没有公开 API）。
 // 本文件自带全部辅助函数（dx2 前缀），不依赖 DeviceInfo.swift 里的 private 辅助函数。
 
 extension DeviceInfo {
@@ -11,15 +13,15 @@ extension DeviceInfo {
     // MARK: - 内存（追加到现有“内存”分组末尾）
 
     /// 内存细分 5 项：活跃 / 非活跃 / 联动 / 空闲 / 内存压力。
-    /// host_statistics 调用失败时，全部 5 项都是“不可用”。
+    /// host_statistics 调用失败时，全部 5 项都是“未获得数据”。
     static func extraMemoryItems() -> [InfoItem] {
         guard let (stats, pageSize) = dx2ReadVMStatistics() else {
             return [
-                InfoItem(label: "活跃内存", value: "不可用"),
-                InfoItem(label: "非活跃内存", value: "不可用"),
-                InfoItem(label: "联动内存", value: "不可用"),
-                InfoItem(label: "空闲内存", value: "不可用"),
-                InfoItem(label: "内存压力", value: "不可用")
+                InfoItem(label: "活跃内存", value: "未获得数据"),
+                InfoItem(label: "非活跃内存", value: "未获得数据"),
+                InfoItem(label: "联动内存", value: "未获得数据"),
+                InfoItem(label: "空闲内存", value: "未获得数据"),
+                InfoItem(label: "内存压力", value: "未获得数据")
             ]
         }
         return [
@@ -46,38 +48,49 @@ extension DeviceInfo {
         if let capacity = values?.volumeAvailableCapacityForImportantUsage {
             importantText = dx2StorageGBText(bytes: Int64(capacity))
         } else {
-            importantText = "不可用"
+            importantText = "未获得数据"
         }
 
         let opportunisticText: String
         if let capacity = values?.volumeAvailableCapacityForOpportunisticUsage {
             opportunisticText = dx2StorageGBText(bytes: Int64(capacity))
         } else {
-            opportunisticText = "不可用"
+            opportunisticText = "未获得数据"
         }
 
         return [
             InfoItem(label: "重要用途可用", value: importantText),
             InfoItem(label: "机会性可用", value: opportunisticText),
-            // 没有公开 API 能拿到文件系统类型，不能凭空写 APFS。
-            InfoItem(label: "文件系统类型", value: "不可用")
+            // 文件系统类型：没有公开 API 能拿到（不能凭空写 APFS）。
+            // 按显示规则，拿不准的写“未获得数据”，不写“不可用”。
+            // 注：statfs 公开 C API 的 f_fstypename 理论上能读到（如 "apfs"），
+            // 但本机没有 Xcode 无法验证编译和沙盒内是否可用，留给以后再确认。
+            InfoItem(label: "文件系统类型", value: "未获得数据")
         ]
     }
 
     // MARK: - 内存动态值（2 秒定时刷新用）
 
-    /// 内存动态值 2 个，与 extraMemoryItems() 用完全相同的读取逻辑现算。
+    /// 内存动态值 5 个，与 extraMemoryItems() 用完全相同的读取逻辑现算。
     /// section 固定为“内存”，label 与静态项一字不差。
+    /// 非活跃 / 联动 / 内存压力也在里面（F3）：原先只有活跃和空闲参与动态刷新，
+    /// 其余三项开着实时刷新也永远停在首次打开那一刻的值。
     static func extraMemoryDynamicValues() -> [DynamicValue] {
         guard let (stats, pageSize) = dx2ReadVMStatistics() else {
             return [
-                DynamicValue(section: "内存", label: "活跃内存", value: "不可用"),
-                DynamicValue(section: "内存", label: "空闲内存", value: "不可用")
+                DynamicValue(section: "内存", label: "活跃内存", value: "未获得数据"),
+                DynamicValue(section: "内存", label: "非活跃内存", value: "未获得数据"),
+                DynamicValue(section: "内存", label: "联动内存", value: "未获得数据"),
+                DynamicValue(section: "内存", label: "空闲内存", value: "未获得数据"),
+                DynamicValue(section: "内存", label: "内存压力", value: "未获得数据")
             ]
         }
         return [
             DynamicValue(section: "内存", label: "活跃内存", value: dx2MemoryGBText(pages: stats.active_count, pageSize: pageSize)),
-            DynamicValue(section: "内存", label: "空闲内存", value: dx2MemoryGBText(pages: stats.free_count, pageSize: pageSize))
+            DynamicValue(section: "内存", label: "非活跃内存", value: dx2MemoryGBText(pages: stats.inactive_count, pageSize: pageSize)),
+            DynamicValue(section: "内存", label: "联动内存", value: dx2MemoryGBText(pages: stats.wire_count, pageSize: pageSize)),
+            DynamicValue(section: "内存", label: "空闲内存", value: dx2MemoryGBText(pages: stats.free_count, pageSize: pageSize)),
+            DynamicValue(section: "内存", label: "内存压力", value: dx2MemoryPressureText(stats: stats))
         ]
     }
 
@@ -125,7 +138,7 @@ extension DeviceInfo {
         let wire = UInt64(stats.wire_count)
         let speculative = UInt64(stats.speculative_count)
         let total = free + active + inactive + wire + speculative
-        guard total > 0 else { return "不可用" }
+        guard total > 0 else { return "未获得数据" }
         let ratio = Double(free + inactive) / Double(total)
         if ratio >= 0.35 {
             return "正常（估算）"

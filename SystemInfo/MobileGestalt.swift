@@ -222,6 +222,15 @@ func mgMachineIdentifier() -> String {
     return String(cString: buffer)
 }
 
+/// CacheVersion 转字符串（H14）：这个值在不同 iOS 版本里可能是字符串，也可能是数字（NSNumber）。
+/// 原先调用方只认 String（`as? String ?? ""`），数字时读成 ""，跨版本核对直接跳过——
+/// 备份来自另一个 iOS 版本也拦不住。
+func mgCacheVersionString(_ value: Any?) -> String {
+    if let string = value as? String { return string }
+    if let number = value as? NSNumber { return number.stringValue }
+    return ""
+}
+
 // MARK: - 原位安全写（pwrite + F_FULLFSYNC + 读回校验 + 失败回滚）
 //
 // 做法参考 Erosion 的 writeFileAtomically：绝不先把文件截断成 0 字节，
@@ -370,11 +379,21 @@ final class MobileGestaltStore: ObservableObject {
     @Published var accessDetail: String = ""
     /// 原厂备份是否存在且校验通过
     @Published var backupExists = false
+    /// 原厂备份文件是否存在（结构合法，不论 SHA 校验是否通过）。
+    /// 与 backupExists 的区别：backupExists 要求 SHA-256 也通过；
+    /// 老备份没有 SHA 文件时 backupExists 为 false，但 backupFileExists 为 true，
+    /// 恢复仍可用（F6：界面区分“已有（未校验）”和“已有（校验通过）”）。
+    @Published var backupFileExists = false
     /// 内存里的系统缓存字典（从文件读到的）
     @Published var liveDict = NSMutableDictionary()
     /// 内存里的原厂备份字典
     @Published var backupDict = NSMutableDictionary()
     @Published var isBusy = false
+    /// 重建系统纯净缓存后、重启之前是否禁止写入（H13）。
+    /// 重建会删掉备份和系统缓存文件；重启前系统还没从硬件重新生成原厂参数，
+    /// 这时再改键，setValue 会把已被改过的文件存为新的“原厂备份”，基准被污染。
+    /// 重启后 App 重新创建 Store，这个内存标记自动清零，写功能恢复。
+    private var cleanRebuildPending = false
 
     /// 自定义键（存在 UserDefaults 里）
     @Published var customKeys: [MGItem] = [] {
@@ -430,7 +449,7 @@ final class MobileGestaltStore: ObservableObject {
     /// 检测访问状态并加载文件 + 备份（进页面时调一次）。
     /// 读不到系统文件也不崩，只是访问状态变成“仅实时查询可用”。
     func refresh() async {
-        let result = await Task.detached(priority: .userInitiated) { () -> (MGAccess, String, NSMutableDictionary, NSMutableDictionary, Bool) in
+        let result = await Task.detached(priority: .userInitiated) { () -> (MGAccess, String, NSMutableDictionary, NSMutableDictionary, Bool, Bool) in
             let fm = FileManager.default
             let sysPath = MGPath.systemPlistURL.path
             let readable = fm.isReadableFile(atPath: sysPath)
@@ -444,17 +463,22 @@ final class MobileGestaltStore: ObservableObject {
             }
 
             var backup = NSMutableDictionary()
+            var backupFileOK = false
             var backupOK = false
             if let data = try? Data(contentsOf: MGPath.backupURL),
                mgValidatePlistData(data).0,
                let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? NSDictionary {
                 backup = NSMutableDictionary(dictionary: obj)
+                backupFileOK = true
+                // F6：SHA 文件缺失或格式不对时，校验不通过（原先直接算通过，
+                // 界面显示“已有（校验通过）”，实际上根本没校验）。
+                // 备份文件本身仍在（backupFileOK），界面显示“已有（未校验）”。
                 if let savedHexData = try? Data(contentsOf: MGPath.backupSHA256URL),
                    let savedHex = String(data: savedHexData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                    savedHex.count == 64 {
                     backupOK = (mgSHA256Hex(data).caseInsensitiveCompare(savedHex) == .orderedSame)
                 } else {
-                    backupOK = true
+                    backupOK = false
                 }
             }
 
@@ -470,13 +494,14 @@ final class MobileGestaltStore: ObservableObject {
                 access = .liveOnly
                 detail = "读不到系统缓存文件（沙盒限制）。修改需要越狱或 TrollStore 安装；实时查询（MGCopyAnswer）仍可用。"
             }
-            return (access, detail, dict, backup, backupOK)
+            return (access, detail, dict, backup, backupFileOK, backupOK)
         }.value
         access = result.0
         accessDetail = result.1
         liveDict = result.2
         backupDict = result.3
-        backupExists = result.4
+        backupFileExists = result.4
+        backupExists = result.5
     }
 
     // MARK: - 取值
@@ -518,6 +543,16 @@ final class MobileGestaltStore: ObservableObject {
         }
         guard access == .readWrite else {
             return (false, "当前无法写入系统缓存文件。\(accessDetail)")
+        }
+        // H13：刚重建过纯净缓存、还没重启时禁止写入，否则会把改过的文件存为新的“原厂备份”。
+        if cleanRebuildPending {
+            return (false, "刚重建了系统纯净缓存，请先重启手机，等系统重新生成原厂参数后再修改。")
+        }
+        // H3：入口处判断 isBusy，串行化写操作。Store 在 @MainActor 上，查+置是原子的；
+        // 原先只用 isBusy 禁 UI 按钮，两次写能在前一次的 Task.detached 完成前又发起，
+        // 后一次可能读到前一次写一半的文件。
+        if isBusy {
+            return (false, "已有写入正在进行，请稍后再试。")
         }
         isBusy = true
         defer { isBusy = false }
@@ -586,12 +621,25 @@ final class MobileGestaltStore: ObservableObject {
     }
 
     /// 把一个键恢复成原厂备份里的值（备份里没有就删掉这个键）。
+    /// F7：没有原厂备份时不允许恢复——原先不检查 backupExists，originalValue 为 nil
+    /// 时会走 removeObject 把键删掉，按钮文案却是“恢复原值”，实际是删除。
     func restoreKey(_ key: String) async -> (Bool, String) {
         guard access == .readWrite else {
             return (false, "当前无法写入系统缓存文件。\(accessDetail)")
         }
         if let reason = MGKeyCatalog.blockedReason(forKey: key) {
             return (false, "已拦截危险键：\(reason)")
+        }
+        guard backupFileExists else {
+            return (false, "没有原厂备份，无法恢复原值。")
+        }
+        // H13：刚重建过纯净缓存、还没重启时禁止写入（同 setValue）。
+        if cleanRebuildPending {
+            return (false, "刚重建了系统纯净缓存，请先重启手机，等系统重新生成原厂参数后再修改。")
+        }
+        // H3：入口处判断 isBusy，串行化写操作（同 setValue）。
+        if isBusy {
+            return (false, "已有写入正在进行，请稍后再试。")
         }
         isBusy = true
         defer { isBusy = false }
@@ -635,11 +683,29 @@ final class MobileGestaltStore: ObservableObject {
         guard access == .readWrite else {
             return (false, "当前无法写入系统缓存文件。\(accessDetail)")
         }
-        guard backupExists,
+        // F6：备份门控用 backupFileExists（文件存在且结构合法），不是 backupExists。
+        // 老备份没有 SHA 文件时 backupExists 为 false（未校验），但文件本身是好的，
+        // 恢复仍应可用；SHA 文件存在但对不上的，才拒绝（备份可能被改过）。
+        guard backupFileExists,
               let backupData = try? Data(contentsOf: MGPath.backupURL),
               mgValidatePlistData(backupData).0,
               let backupDict = try? PropertyListSerialization.propertyList(from: backupData, options: [], format: nil) as? NSDictionary else {
             return (false, "原厂备份缺失或校验未通过，无法恢复。可用下方的“重建系统纯净缓存”让系统在重启时重新生成原厂参数。")
+        }
+        // SHA 文件存在但对不上 → 备份可能被改过，拒绝恢复。
+        if let savedHexData = try? Data(contentsOf: MGPath.backupSHA256URL),
+           let savedHex = String(data: savedHexData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           savedHex.count == 64,
+           mgSHA256Hex(backupData).caseInsensitiveCompare(savedHex) != .orderedSame {
+            return (false, "原厂备份 SHA-256 校验未通过（备份可能被改过），已拒绝恢复。可用下方的“重建系统纯净缓存”让系统在重启时重新生成原厂参数。")
+        }
+        // H13：刚重建过纯净缓存、还没重启时禁止写入（同 setValue）。
+        if cleanRebuildPending {
+            return (false, "刚重建了系统纯净缓存，请先重启手机，等系统重新生成原厂参数后再修改。")
+        }
+        // H3：入口处判断 isBusy，串行化写操作（同 setValue）。
+        if isBusy {
+            return (false, "已有写入正在进行，请稍后再试。")
         }
         isBusy = true
         defer { isBusy = false }
@@ -649,8 +715,10 @@ final class MobileGestaltStore: ObservableObject {
                   let liveDict = try? PropertyListSerialization.propertyList(from: liveData, options: [], format: nil) as? NSDictionary else {
                 return (false, "读当前系统缓存文件失败。")
             }
-            let backupBuild = backupDict["CacheVersion"] as? String ?? ""
-            let liveBuild = liveDict["CacheVersion"] as? String ?? ""
+            // H14：CacheVersion 可能是字符串，也可能是数字（NSNumber），两种都要认。
+            // 原先只认 String，数字时读成 ""，跨版本核对直接跳过。
+            let backupBuild = mgCacheVersionString(backupDict["CacheVersion"])
+            let liveBuild = mgCacheVersionString(liveDict["CacheVersion"])
             if !backupBuild.isEmpty && !liveBuild.isEmpty && backupBuild != liveBuild {
                 return (false, "已拦截跨 iOS 版本备份覆盖：备份来自 \(backupBuild)，当前系统是 \(liveBuild)。请用“重建系统纯净缓存”恢复。")
             }
@@ -693,6 +761,10 @@ final class MobileGestaltStore: ObservableObject {
         guard access == .readWrite else {
             return (false, "当前无法写入系统缓存文件。\(accessDetail)")
         }
+        // H3：入口处判断 isBusy，串行化写操作（同 setValue）。
+        if isBusy {
+            return (false, "已有写入正在进行，请稍后再试。")
+        }
         isBusy = true
         defer { isBusy = false }
 
@@ -718,6 +790,9 @@ final class MobileGestaltStore: ObservableObject {
         }.value
 
         if result.0 {
+            // H13：重建后、重启前禁止写入——系统还没重新生成原厂参数，
+            // 这时再改键会把改过的文件存为新的“原厂备份”。
+            cleanRebuildPending = true
             await refresh()
         }
         return result

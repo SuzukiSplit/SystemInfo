@@ -6,7 +6,8 @@ import Darwin
 //
 // 只提供三个公开入口（extension DeviceInfo），其余辅助一律加 dx1 前缀、
 // 定义在本文件内，不碰 DeviceInfo.swift / MobileGestalt.swift 的任何内容。
-// 拿不到的项一律返回“不可用”，绝不崩溃、绝不编假数据。
+// 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
+// “不可用”只留给真正没有这项能力/接口的情况。绝不崩溃、绝不编假数据。
 // 只用 iOS 16 能用的 API，不用 iOS 17+ 的 API。
 
 // MARK: - IOKit 私有接口的 C 函数类型（dlopen + dlsym 动态解析，不直接链接 IOKit）
@@ -46,7 +47,7 @@ extension DeviceInfo {
         if let maxCapacity {
             maxCapacityText = "\(maxCapacity) mAh"
         } else {
-            maxCapacityText = "不可用"
+            maxCapacityText = "未获得数据"
         }
 
         // 设计容量（mAh）
@@ -54,7 +55,7 @@ extension DeviceInfo {
         if let designCapacity {
             designCapacityText = "\(designCapacity) mAh"
         } else {
-            designCapacityText = "不可用"
+            designCapacityText = "未获得数据"
         }
 
         // 循环次数
@@ -62,7 +63,7 @@ extension DeviceInfo {
         if let cycleCount {
             cycleCountText = "\(cycleCount) 次"
         } else {
-            cycleCountText = "不可用"
+            cycleCountText = "未获得数据"
         }
 
         // 电池温度：原始值单位是 0.01°C
@@ -70,18 +71,18 @@ extension DeviceInfo {
         if let temperatureRaw {
             temperatureText = String(format: "%.1f°C", Double(temperatureRaw) / 100.0)
         } else {
-            temperatureText = "不可用"
+            temperatureText = "未获得数据"
         }
 
-        // 充电功率：只在充电时显示，电流(mA) × 电压(mV) / 1e6 = 瓦
-        let chargingPowerText = dx1ChargingPowerText(props: props)
+        // 充电/放电功率：充电时显示充电瓦数，不充电时显示耗电瓦数
+        let powerItem = dx1PowerItem(props: props)
 
         // 电池健康度：MaxCapacity / DesignCapacity × 100
         let healthText: String
         if let maxCapacity, let designCapacity, designCapacity > 0 {
             healthText = String(format: "%.0f%%", Double(maxCapacity) / Double(designCapacity) * 100.0)
         } else {
-            healthText = "不可用"
+            healthText = "未获得数据"
         }
 
         return [
@@ -89,7 +90,7 @@ extension DeviceInfo {
             InfoItem(label: "设计容量", value: designCapacityText),
             InfoItem(label: "循环次数", value: cycleCountText),
             InfoItem(label: "电池温度", value: temperatureText),
-            InfoItem(label: "充电功率", value: chargingPowerText),
+            InfoItem(label: powerItem.label, value: powerItem.value),
             InfoItem(label: "电池健康度", value: healthText)
         ]
     }
@@ -97,18 +98,22 @@ extension DeviceInfo {
     // MARK: - 3. 系统分组（新建分组，标题“系统”，8 项）
 
     static func systemSection() -> InfoSection {
-        // 键盘语言：全部激活输入法的 language，用“、”拼起来
-        let keyboardLanguages = UITextInputMode.activeInputModes
-            .compactMap { $0.primaryLanguage }
-            .filter { !$0.isEmpty }
+        // 键盘语言：全部激活输入法的 language，用“、”拼起来。
+        // UITextInputMode.activeInputModes 必须在主线程调（H5：还会触发键盘扩展加载），
+        // collectAll 在后台线程跑，这里用 mainSync 跳到主线程取。
+        let keyboardLanguages = mainSync {
+            UITextInputMode.activeInputModes
+                .compactMap { $0.primaryLanguage }
+                .filter { !$0.isEmpty }
+        }
         let keyboardLanguageText = keyboardLanguages.isEmpty
-            ? "不可用"
+            ? "未获得数据"
             : keyboardLanguages.joined(separator: "、")
 
         return InfoSection(title: "系统", items: [
             InfoItem(label: "时区", value: TimeZone.current.identifier),
-            InfoItem(label: "语言", value: Locale.preferredLanguages.first ?? "不可用"),
-            InfoItem(label: "地区", value: Locale.current.regionCode ?? "不可用"),
+            InfoItem(label: "语言", value: Locale.preferredLanguages.first ?? "未获得数据"),
+            InfoItem(label: "地区", value: Locale.current.regionCode ?? "未获得数据"),
             InfoItem(label: "键盘语言", value: keyboardLanguageText),
             InfoItem(label: "系统启动时间", value: dx1BootDateText()),
             InfoItem(label: "旁白 VoiceOver", value: UIAccessibility.isVoiceOverRunning ? "开" : "关"),
@@ -119,25 +124,25 @@ extension DeviceInfo {
 
     // MARK: - dx1 辅助函数（全部定义在本文件，不用 DeviceInfo.swift 的 private 辅助）
 
-    /// MobileGestalt 键值取字符串：是字符串且非空才显示，否则“不可用”。
+    /// MobileGestalt 键值取字符串：是字符串且非空才显示，否则“未获得数据”。
     private static func dx1MGString(forKey key: String) -> String {
         guard let raw = mgQueryLiveRaw(forKey: key),
               let text = raw as? String,
               !text.isEmpty else {
-            return "不可用"
+            return "未获得数据"
         }
         return text
     }
 
     /// MobileGestalt 键值取原值显示：字符串直接显示；非字符串但有值时
-    /// 用 String(describing:) 显示原值；无值或空字符串 →“不可用”。
+    /// 用 String(describing:) 显示原值；无值或空字符串 →“未获得数据”。
     /// （“设备颜色”用这个；序列号 / UDID / IMEI 用上面的 dx1MGString。）
     private static func dx1MGValueString(forKey key: String) -> String {
         guard let raw = mgQueryLiveRaw(forKey: key) else {
-            return "不可用"
+            return "未获得数据"
         }
         if let text = raw as? String {
-            return text.isEmpty ? "不可用" : text
+            return text.isEmpty ? "未获得数据" : text
         }
         return String(describing: raw)
     }
@@ -166,25 +171,25 @@ extension DeviceInfo {
 
     /// 容量版本：根目录 volumeTotalCapacityKey 总量（十进制 GB）取最近的
     /// 标准容量（64 / 128 / 256 / 512 / 1024 / 2048），显示如“256 GB”；
-    /// 读不到 →“不可用”。
+    /// 读不到 →“未获得数据”。
     private static func dx1CapacityVersionText() -> String {
         let rootURL = URL(fileURLWithPath: "/")
         guard let values = try? rootURL.resourceValues(forKeys: [.volumeTotalCapacityKey]),
               let total = values.volumeTotalCapacity,
               total > 0 else {
-            return "不可用"
+            return "未获得数据"
         }
         let totalGB = Double(total) / 1_000_000_000.0
         let standards: [Double] = [64, 128, 256, 512, 1024, 2048]
         guard let nearest = standards.min(by: { abs($0 - totalGB) < abs($1 - totalGB) }) else {
-            return "不可用"
+            return "未获得数据"
         }
         return "\(Int(nearest)) GB"
     }
 
     /// IOKit 查 AppleSmartBattery 的属性字典。
     /// 任何一步失败（dlopen 失败、符号找不到、服务找不到、属性取不到）
-    /// 都返回 nil，调用方把对应项显示为“不可用”，绝不崩溃。
+    /// 都返回 nil，调用方把对应项显示为“未获得数据”，绝不崩溃。
     /// 注意：不直接链接 IOKit，全程 dlopen + dlsym；用完的服务一定
     /// IOObjectRelease；属性字典按 CoreFoundation +1 Copy 规则
     /// takeRetainedValue 交给 ARC；matching 字典例外——它会被
@@ -236,18 +241,61 @@ extension DeviceInfo {
         return dict as? [String: Any]
     }
 
-    /// 充电功率：只在充电时显示，否则“不可用”。
-    /// 电流(mA) × 电压(mV) / 1e6 = 瓦；电流或电压任一拿不到 →“不可用”。
-    private static func dx1ChargingPowerText(props: [String: Any]?) -> String {
+    /// 充电/放电功率：电流(mA) × 电压(mV) / 1e6 = 瓦。
+    /// 充电时（充电中/已充满）标签“充电功率”；不充电时标签“放电功率”，
+    /// 用电流绝对值算耗电功率；电流或电压任一拿不到 → 标签保持“充电功率”、值“未获得数据”。
+    /// 不充电时 InstantAmperage 是负数（放电电流），取绝对值。
+    private static func dx1PowerItem(props: [String: Any]?) -> (label: String, value: String) {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true
-        guard device.batteryState == .charging,
-              let amperage = props.flatMap({ dx1BatteryInt($0, "InstantAmperage") }),
+        guard let amperage = props.flatMap({ dx1BatteryInt($0, "InstantAmperage") }),
               let voltage = props.flatMap({ dx1BatteryInt($0, "Voltage") }) else {
-            return "不可用"
+            return ("充电功率", "未获得数据")
         }
-        let watts = Double(amperage) * Double(voltage) / 1_000_000.0
-        return String(format: "%.1f W", watts)
+        let watts = abs(Double(amperage)) * Double(voltage) / 1_000_000.0
+        let value = String(format: "%.1f W", watts)
+        if device.batteryState == .charging || device.batteryState == .full {
+            return ("充电功率", value)
+        }
+        return ("放电功率", value)
+    }
+
+    /// 供 2 秒动态刷新用的充电/放电功率（标签会随插拔在“充电功率/放电功率”间切换）。
+    /// 已并入下面的 extraBatteryDynamicValues()（整组电池补充项一起刷），
+    /// 这里不再单独提供，避免同一次刷新调两次 IOKit。
+
+    /// 电池补充项动态值（2 秒定时刷新用，F3）：容量 / 设计容量 / 循环次数 /
+    /// 温度 / 充放电功率 / 健康度，全部参与动态刷新，不再只停在首次打开那一刻。
+    /// 与 extraBatteryItems() 用完全相同的读取逻辑现算，label 与静态项一字不差
+    ///（充放电功率的 label 会随插拔切换，刷新合并逻辑在 ContentView 里已处理）。
+    /// IOKit 读不到时整组返回“未获得数据”，下一次刷新再试。
+    static func extraBatteryDynamicValues() -> [DynamicValue] {
+        let props = dx1SmartBatteryProperties()
+        let maxCapacity = props.flatMap { dx1BatteryInt($0, "MaxCapacity") }
+        let designCapacity = props.flatMap { dx1BatteryInt($0, "DesignCapacity") }
+        let cycleCount = props.flatMap { dx1BatteryInt($0, "CycleCount") }
+        let temperatureRaw = props.flatMap { dx1BatteryInt($0, "Temperature") }
+        let powerItem = dx1PowerItem(props: props)
+
+        let maxCapacityText = maxCapacity.map { "\($0) mAh" } ?? "未获得数据"
+        let designCapacityText = designCapacity.map { "\($0) mAh" } ?? "未获得数据"
+        let cycleCountText = cycleCount.map { "\($0) 次" } ?? "未获得数据"
+        let temperatureText = temperatureRaw.map { String(format: "%.1f°C", Double($0) / 100.0) } ?? "未获得数据"
+        let healthText: String
+        if let maxCapacity, let designCapacity, designCapacity > 0 {
+            healthText = String(format: "%.0f%%", Double(maxCapacity) / Double(designCapacity) * 100.0)
+        } else {
+            healthText = "未获得数据"
+        }
+
+        return [
+            DynamicValue(section: "电池", label: "电池容量", value: maxCapacityText),
+            DynamicValue(section: "电池", label: "设计容量", value: designCapacityText),
+            DynamicValue(section: "电池", label: "循环次数", value: cycleCountText),
+            DynamicValue(section: "电池", label: "电池温度", value: temperatureText),
+            DynamicValue(section: "电池", label: powerItem.label, value: powerItem.value),
+            DynamicValue(section: "电池", label: "电池健康度", value: healthText)
+        ]
     }
 
     /// 从电池属性字典里取一个整数键（NSNumber / Int 都认），取不到返回 nil。

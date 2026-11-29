@@ -5,15 +5,18 @@ import Darwin
 // MARK: - 数据模型
 
 /// 一条信息（value 是 var，定时刷新只改动态值时用）
+/// id 用 label（组内唯一）：全量刷新后 id 不变，List 不会把所有行当成新行重建（H6）。
+/// 原先 id 是每次 init 现生成的 UUID，全量刷新后所有行 id 全变，全部重建。
 struct InfoItem: Identifiable {
-    let id = UUID()
+    var id: String { label }
     let label: String
     var value: String
 }
 
 /// 一组信息（对应界面上的一个分组）
+/// id 用 title（全 App 唯一），同上，全量刷新后分组不重建（H6）。
 struct InfoSection: Identifiable {
-    let id = UUID()
+    var id: String { title }
     let title: String
     var items: [InfoItem]
 }
@@ -41,7 +44,8 @@ struct DynamicValue {
 // MARK: - 信息收集
 
 /// 只用 App Store 允许的公开 API 收集系统信息。
-/// 任何一项拿不到都返回“不可用”，不崩溃。
+/// 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
+/// “不可用”只留给真正没有这项能力/接口的情况。任何一项拿不到都不崩溃。
 enum DeviceInfo {
 
     /// 收集全部六组信息（首次加载、下拉刷新用）
@@ -82,7 +86,16 @@ enum DeviceInfo {
         ]
     }
 
-    /// 只收集动态值（定时刷新用，不碰静态值），共 18 个
+    /// 在主线程执行一段代码（H5）：已在主线程就直接执行，否则同步跳到主线程。
+    /// collectAll 在后台线程跑，但 UITextInputMode.activeInputModes 这类 UIKit 调用
+    /// 必须在主线程执行（还会触发键盘扩展加载）；不用这个 helper 直接调有版本相关风险。
+    /// 主线程不会被阻塞等后台任务（refresh 用 await，不占主线程），所以不会死锁。
+    static func mainSync<T>(_ work: () -> T) -> T {
+        if Thread.isMainThread { return work() }
+        return DispatchQueue.main.sync(execute: work)
+    }
+
+    /// 只收集动态值（定时刷新用，不碰静态值），共 29 个
     static func collectDynamic() -> [DynamicValue] {
         return [
             DynamicValue(section: "设备", label: "CPU 占用", value: cpuUsageText()),
@@ -95,7 +108,7 @@ enum DeviceInfo {
             DynamicValue(section: "网络", label: "连接类型", value: NetworkMonitor.shared.cachedTypeNow()),
             DynamicValue(section: "网络", label: "IP 地址", value: ipAddress()),
             DynamicValue(section: "网络", label: "实时速度", value: networkSpeedText())
-        ] + extraMemoryDynamicValues() + sensorsMediaDynamicValues()
+        ] + extraBatteryDynamicValues() + extraMemoryDynamicValues() + sensorsMediaDynamicValues()
     }
 
     /// 把全部信息拼成一段格式化的中文文本（用于复制/分享）
@@ -123,11 +136,11 @@ enum DeviceInfo {
             InfoItem(label: "设备名称", value: UIDevice.current.name),
             InfoItem(label: "型号", value: model?.name ?? machine),
             InfoItem(label: "机型标识", value: machine),
-            InfoItem(label: "芯片", value: model?.chip ?? "不可用"),
-            InfoItem(label: "发布日期", value: model?.releaseDate ?? "不可用"),
+            InfoItem(label: "芯片", value: model?.chip ?? "未获得数据"),
+            InfoItem(label: "发布日期", value: model?.releaseDate ?? "未获得数据"),
             InfoItem(label: "系统版本", value: "iOS \(UIDevice.current.systemVersion)"),
             InfoItem(label: "系统版本范围", value: osRangeText(for: model)),
-            InfoItem(label: "处理器核心数", value: cores > 0 ? "\(cores) 核" : "不可用"),
+            InfoItem(label: "处理器核心数", value: cores > 0 ? "\(cores) 核" : "未获得数据"),
             InfoItem(label: "CPU 占用", value: cpuUsageText()),
             InfoItem(label: "运行时间", value: uptimeText())
         ])
@@ -135,7 +148,7 @@ enum DeviceInfo {
 
     /// 系统版本范围，如“iOS 8 – iOS 13”或“iOS 17.0.2 – 仍在支持”
     private static func osRangeText(for model: DeviceModelInfo?) -> String {
-        guard let model else { return "不可用" }
+        guard let model else { return "未获得数据" }
         if let maxOS = model.maxOS {
             return "iOS \(model.minOS) – iOS \(maxOS)"
         }
@@ -143,19 +156,21 @@ enum DeviceInfo {
     }
 
     /// 机型标识，如 iPhone16,2
+    /// 第二次 sysctlbyname 也检查返回值（H16）：失败时 machine 全是 0，
+    /// String(cString:) 会返回 ""，设备分组“型号”行显示空白。
     static func machineIdentifier() -> String {
         var size = 0
         sysctlbyname("hw.machine", nil, &size, nil, 0)
-        guard size > 0 else { return "不可用" }
+        guard size > 0 else { return "未获得数据" }
         var machine = [CChar](repeating: 0, count: size)
-        sysctlbyname("hw.machine", &machine, &size, nil, 0)
+        guard sysctlbyname("hw.machine", &machine, &size, nil, 0) == 0 else { return "未获得数据" }
         return String(cString: machine)
     }
 
     /// 机型对照表：机型标识 -> 机型信息
     /// 数据来源：kudit/Device（见 DeviceModelInfo 的注释）
     /// 覆盖 iPhone 6 到 iPhone 18 全系，共 54 个机型标识、44 款机型；
-    /// 查不到的机型显示原始标识，PPI / 芯片 / 发布日期 / 系统版本范围显示“不可用”。
+    /// 查不到的机型显示原始标识，PPI / 芯片 / 发布日期 / 系统版本范围显示“未获得数据”。
     static let modelTable: [String: DeviceModelInfo] = [
         // iPhone 6 / 6 Plus（2014）
         "iPhone7,2": DeviceModelInfo(name: "iPhone 6", ppi: 326, chip: "A8", releaseDate: "2014-09-19", minOS: "8", maxOS: "13"),
@@ -293,7 +308,7 @@ enum DeviceInfo {
         if let usage = cpuUsage() {
             return String(format: "%.1f%%", usage * 100)
         }
-        return "不可用"
+        return "未获得数据"
     }
 
     // MARK: - 运行时间
@@ -302,7 +317,7 @@ enum DeviceInfo {
     /// 格式“X 天 X 小时 X 分 X 秒”，为零的部分省略
     private static func uptimeText() -> String {
         let uptime = ProcessInfo.processInfo.systemUptime
-        guard uptime > 0 else { return "不可用" }
+        guard uptime > 0 else { return "未获得数据" }
         let total = Int(uptime)
         let days = total / 86400
         let hours = (total % 86400) / 3600
@@ -334,7 +349,7 @@ enum DeviceInfo {
         // 必须先打开电池监控才能读到电量和状态
         device.isBatteryMonitoringEnabled = true
         let level = device.batteryLevel
-        if level < 0 { return "不可用" }
+        if level < 0 { return "未获得数据" }
         return "\(Int(level * 100))%"
     }
 
@@ -349,9 +364,9 @@ enum DeviceInfo {
         case .unplugged:
             return "未充电"
         case .unknown:
-            return "不可用"
+            return "未获得数据"
         @unknown default:
-            return "不可用"
+            return "未获得数据"
         }
     }
 
@@ -374,18 +389,18 @@ enum DeviceInfo {
     }
 
     private static func storageTotalText() -> String {
-        guard let total = storageValues().total else { return "不可用" }
+        guard let total = storageValues().total else { return "未获得数据" }
         return formatGB(bytes: Int64(total))
     }
 
     private static func storageUsedText() -> String {
         let values = storageValues()
-        guard let total = values.total, let available = values.available, total >= available else { return "不可用" }
+        guard let total = values.total, let available = values.available, total >= available else { return "未获得数据" }
         return formatGB(bytes: Int64(total - available))
     }
 
     private static func storageAvailableText() -> String {
-        guard let available = storageValues().available else { return "不可用" }
+        guard let available = storageValues().available else { return "未获得数据" }
         return formatGB(bytes: Int64(available))
     }
 
@@ -398,7 +413,7 @@ enum DeviceInfo {
 
     private static func memorySection() -> InfoSection {
         let total = ProcessInfo.processInfo.physicalMemory
-        let totalText = total > 0 ? formatGiB(bytes: total) : "不可用"
+        let totalText = total > 0 ? formatGiB(bytes: total) : "未获得数据"
         return InfoSection(title: "内存", items: [
             InfoItem(label: "总内存", value: totalText),
             InfoItem(label: "可用内存", value: freeMemoryText())
@@ -411,7 +426,7 @@ enum DeviceInfo {
     }
 
     private static func freeMemoryText() -> String {
-        guard let free = freeMemory() else { return "不可用" }
+        guard let free = freeMemory() else { return "未获得数据" }
         return formatGiB(bytes: free)
     }
 
@@ -440,20 +455,24 @@ enum DeviceInfo {
             InfoItem(label: "连接类型", value: NetworkMonitor.shared.currentType()),
             InfoItem(label: "IP 地址", value: ipAddress()),
             InfoItem(label: "实时速度", value: networkSpeedText())
-            // “运营商”由 extraNetworkItems 提供（尝试 CTCarrier，拿不到显示“不可用”），这里不再重复写
+            // “运营商”由 extraNetworkItems 提供（尝试 CTCarrier，拿不到显示“未获得数据”），这里不再重复写
         ])
     }
 
-    /// 本机 IP 地址（getifaddrs，公开 C API），优先返回 IPv4
+    /// 本机 IP 地址（getifaddrs，公开 C API），优先返回 IPv4。
+    /// 优先取 Wi-Fi 接口 en0 的 IPv4（F4）：原先取全部接口第一个 IPv4，
+    /// 开着 VPN 或用蜂窝时，第一个可能是 utun/pdp_ip0 的地址，不是 Wi-Fi 地址。
+    /// en0 没有 IPv4 时再回落到第一个非回环 IPv4；都没有 →“未获得数据”。
     private static func ipAddress() -> String {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
-            return "不可用"
+            return "未获得数据"
         }
         defer { freeifaddrs(ifaddr) }
 
         var ipv4: String?
         var ipv6: String?
+        var en0IPv4: String?
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let interface = current.pointee
@@ -473,8 +492,12 @@ enum DeviceInfo {
                     )
                     if result == 0 {
                         let ip = String(cString: hostname)
-                        if family == UInt8(AF_INET), ipv4 == nil {
-                            ipv4 = ip
+                        if family == UInt8(AF_INET) {
+                            if name == "en0", en0IPv4 == nil {
+                                en0IPv4 = ip
+                            } else if ipv4 == nil {
+                                ipv4 = ip
+                            }
                         } else if family == UInt8(AF_INET6), ipv6 == nil {
                             ipv6 = ip
                         }
@@ -483,9 +506,10 @@ enum DeviceInfo {
             }
             ptr = interface.ifa_next
         }
+        if let en0 = en0IPv4 { return en0 }
         if let v4 = ipv4 { return v4 }
         if let v6 = ipv6 { return v6 }
-        return "不可用"
+        return "未获得数据"
     }
 
     // MARK: - 网络实时速度
@@ -494,7 +518,9 @@ enum DeviceInfo {
     private static let netSpeedLock = NSLock()
     private static var previousNetBytes: (rx: UInt64, tx: UInt64, time: Date)?
 
-    /// 当前各接口收发字节总数（getifaddrs 的 ifa_data -> if_data，公开 C API）
+    /// 当前各接口收发字节总数（getifaddrs 的 ifa_data -> if_data，公开 C API）。
+    /// 跳过回环接口 lo0（F4）：本机回环流量（比如 App 内进程间走回环的流量）
+    /// 会虚增下行/上行速度。
     private static func networkBytes() -> (rx: UInt64, tx: UInt64)? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
@@ -507,7 +533,9 @@ enum DeviceInfo {
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let interface = current.pointee
-            if let data = interface.ifa_data {
+            let name = String(cString: interface.ifa_name)
+            // 跳过回环接口 lo0
+            if name != "lo0", let data = interface.ifa_data {
                 let ifData = data.assumingMemoryBound(to: if_data.self).pointee
                 rx += UInt64(ifData.ifi_ibytes)
                 tx += UInt64(ifData.ifi_obytes)
@@ -538,7 +566,7 @@ enum DeviceInfo {
 
     /// 网络实时速度文本，格式“下行 X KB/s · 上行 X KB/s”，超 1 MB/s 显示 MB/s
     private static func networkSpeedText() -> String {
-        guard let speed = networkSpeed() else { return "不可用" }
+        guard let speed = networkSpeed() else { return "未获得数据" }
         return "下行 \(formatSpeed(speed.down)) · 上行 \(formatSpeed(speed.up))"
     }
 
@@ -575,7 +603,7 @@ enum DeviceInfo {
         if let ppi = modelTable[machine]?.ppi {
             ppiText = "\(ppi) PPI"
         } else {
-            ppiText = "不可用"
+            ppiText = "未获得数据"
         }
 
         return InfoSection(title: "屏幕", items: [
@@ -636,11 +664,11 @@ private final class NetworkMonitor {
         if queue.sync(execute: { cachedType }) == nil {
             _ = firstUpdate.wait(timeout: .now() + 2.0)
         }
-        return queue.sync { cachedType ?? "不可用" }
+        return queue.sync { cachedType ?? "未获得数据" }
     }
 
     /// 不等待，直接返回当前缓存（定时刷新用）
     func cachedTypeNow() -> String {
-        queue.sync { cachedType ?? "不可用" }
+        queue.sync { cachedType ?? "未获得数据" }
     }
 }

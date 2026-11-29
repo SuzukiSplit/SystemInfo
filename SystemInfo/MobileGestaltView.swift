@@ -46,6 +46,20 @@ struct MobileGestaltView: View {
         return groups
     }
 
+    /// 原厂备份状态文案（F6）：三档。
+    /// “已有（校验通过）”= 文件在且 SHA-256 对得上；
+    /// “已有（未校验）”= 文件在、但 SHA 文件缺失（老备份），恢复仍可用；
+    /// “暂无”= 没有备份文件。
+    private var backupStatusText: String {
+        if store.backupExists {
+            return "已有（校验通过）"
+        } else if store.backupFileExists {
+            return "已有（未校验）"
+        } else {
+            return "暂无"
+        }
+    }
+
     var body: some View {
         List {
             // 状态卡片
@@ -62,7 +76,10 @@ struct MobileGestaltView: View {
                 HStack {
                     Text("原厂备份")
                     Spacer()
-                    Text(store.backupExists ? "已有（校验通过）" : "暂无")
+                    // F6：备份状态分三档。backupExists 要求 SHA-256 也通过；
+                    // 老备份没有 SHA 文件时文件本身仍在（backupFileExists），
+                    // 显示“已有（未校验）”而不是“暂无”，恢复仍可用。
+                    Text(backupStatusText)
                         .foregroundColor(store.backupExists ? .green : .secondary)
                 }
             } header: {
@@ -135,7 +152,7 @@ struct MobileGestaltView: View {
                 Button("恢复全部原厂备份") {
                     showRestoreAllConfirm = true
                 }
-                .disabled(!store.backupExists || store.access != .readWrite)
+                .disabled(!store.backupFileExists || store.access != .readWrite)
                 Button("重建系统纯净缓存", role: .destructive) {
                     showRebuildConfirm = true
                 }
@@ -313,10 +330,14 @@ struct MGKeyDetailView: View {
                         Button("恢复原值") {
                             showRestoreConfirm = true
                         }
-                        .disabled(store.access != .readWrite || store.isBusy)
+                        // F7：没有原厂备份时禁用——原先不检查，备份里没有这个键时
+                        // restoreKey 会走删除分支，按钮文案却是“恢复原值”，实际是删除。
+                        .disabled(store.access != .readWrite || store.isBusy || !store.backupFileExists)
                     } footer: {
                         if store.access != .readWrite {
                             Text("当前无法写入：\(store.accessDetail)")
+                        } else if !store.backupFileExists {
+                            Text("没有原厂备份，无法恢复原值。")
                         }
                     }
                 } else {
@@ -359,7 +380,13 @@ struct MGKeyDetailView: View {
                     }
                 }
             } message: {
-                Text("将“\(item.displayName)”恢复成原厂备份里的值：\(originalText)。恢复后请重启手机生效。")
+                // F7：备份里没有这个键时，恢复 = 删除这个键（restoreKey 的 removeObject 分支）。
+                // 原先弹窗只写“恢复成原厂备份里的值：（不存在 / 已移除）”，用户看不出是删除。
+                if store.originalValue(forKey: item.key) == nil {
+                    Text("原厂备份里没有“\(item.displayName)”这个键。确认后将删除系统缓存里的这个键，让系统恢复默认行为。恢复后请重启手机生效。")
+                } else {
+                    Text("将“\(item.displayName)”恢复成原厂备份里的值：\(originalText)。恢复后请重启手机生效。")
+                }
             }
             .alert("操作结果", isPresented: $showResult) {
                 Button("好", role: .cancel) {}

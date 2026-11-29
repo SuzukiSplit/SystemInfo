@@ -6,7 +6,9 @@ import Darwin
 
 // MARK: - DeviceInfo 扩展：屏幕追加项、传感器、CPU、音频、蓝牙
 //
-// 只用 iOS 16 能用的公开 API。拿不到的项一律返回“不可用”，绝不崩溃、绝不编假数据。
+// 只用 iOS 16 能用的公开 API。
+// 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
+// “不可用”只留给真正没有这项能力/接口的情况（如设备没这硬件、没有公开 API）。
 // 本文件自带全部辅助函数（dx4 前缀），不依赖 DeviceInfo.swift 里的 private 辅助函数。
 
 extension DeviceInfo {
@@ -26,7 +28,7 @@ extension DeviceInfo {
     // MARK: - 传感器
 
     /// 传感器分组 6 项：加速度 / 陀螺仪 / 磁力计 / 气压 / 相对海拔 / 环境光。
-    /// 前 5 项读 dx4SensorMonitor 单例缓存；环境光没有公开 API，固定“不可用”。
+    /// 前 5 项读 dx4SensorMonitor 单例缓存；环境光没有公开 API，设备也无此能力，固定“不可用”。
     static func sensorSection() -> InfoSection {
         let monitor = dx4SensorMonitor.shared
         return InfoSection(title: "传感器", items: [
@@ -70,19 +72,21 @@ extension DeviceInfo {
     // MARK: - 蓝牙
 
     /// 蓝牙分组 2 项：开关状态 / 已连接设备数。
-    /// 已连接设备数不扫描无法枚举，固定“不可用”。
+    /// 已连接设备数不扫描无法枚举，这次没拿到数据，显示“未获得数据”。
     static func bluetoothSection() -> InfoSection {
         return InfoSection(title: "蓝牙", items: [
             InfoItem(label: "开关状态", value: dx4BluetoothStateText()),
-            // 已连接设备数：不扫描无法枚举已连接设备，固定显示“不可用”。
-            InfoItem(label: "已连接设备数", value: "不可用")
+            // 已连接设备数：不扫描无法枚举已连接设备，显示“未获得数据”。
+            InfoItem(label: "已连接设备数", value: "未获得数据")
         ])
     }
 
     // MARK: - 传感器与媒体动态值（2 秒定时刷新用）
 
-    /// 动态值 6 个，与上面各条的静态标签一字不差，读取逻辑也完全相同。
+    /// 动态值 8 个，与上面各条的静态标签一字不差，读取逻辑也完全相同。
     /// section 固定为静态项所在的分组标题。
+    /// 蓝牙开关状态也在里面（F1）：CBCentralManager 首次读 state 恒为 .unknown，
+    /// 只有靠动态刷新才能在用户授权后读到真实值；相对海拔也在里面（F3）。
     static func sensorsMediaDynamicValues() -> [DynamicValue] {
         let monitor = dx4SensorMonitor.shared
         return [
@@ -91,7 +95,9 @@ extension DeviceInfo {
             DynamicValue(section: "传感器", label: "加速度", value: monitor.dx4AccelerationText()),
             DynamicValue(section: "传感器", label: "陀螺仪", value: monitor.dx4RotationRateText()),
             DynamicValue(section: "传感器", label: "磁力计", value: monitor.dx4MagneticFieldText()),
-            DynamicValue(section: "传感器", label: "气压", value: monitor.dx4PressureText())
+            DynamicValue(section: "传感器", label: "气压", value: monitor.dx4PressureText()),
+            DynamicValue(section: "传感器", label: "相对海拔", value: monitor.dx4RelativeAltitudeText()),
+            DynamicValue(section: "蓝牙", label: "开关状态", value: dx4BluetoothStateText())
         ]
     }
 
@@ -100,14 +106,14 @@ extension DeviceInfo {
     /// 屏幕亮度文本，如“75%”。
     private static func dx4BrightnessText() -> String {
         let brightness = UIScreen.main.brightness
-        guard brightness >= 0 else { return "不可用" }
+        guard brightness >= 0 else { return "未获得数据" }
         return String(format: "%.0f%%", brightness * 100)
     }
 
     /// 屏幕刷新率文本，如“120 Hz”。
     private static func dx4RefreshRateText() -> String {
         let fps = UIScreen.main.maximumFramesPerSecond
-        guard fps > 0 else { return "不可用" }
+        guard fps > 0 else { return "未获得数据" }
         return "\(fps) Hz"
     }
 
@@ -116,7 +122,7 @@ extension DeviceInfo {
         return UIScreen.main.potentialEDRHeadroom > 1.0 ? "支持" : "不支持"
     }
 
-    /// 色彩空间文本：P3 →“P3 广色域”，sRGB →“sRGB”，其他 →“不可用”。
+    /// 色彩空间文本：P3 →“P3 广色域”，sRGB →“sRGB”，其他 →“未获得数据”。
     private static func dx4ColorGamutText() -> String {
         switch UIScreen.main.traitCollection.displayGamut {
         case .P3:
@@ -124,7 +130,7 @@ extension DeviceInfo {
         case .SRGB:
             return "sRGB"
         default:
-            return "不可用"
+            return "未获得数据"
         }
     }
 
@@ -137,11 +143,11 @@ extension DeviceInfo {
     }
 
     /// CPU 架构文本：hw.cputype 为 0x0100000C 是 arm64，
-    /// 再读 hw.cpusubtype，子类型 2 是 arm64e；读不到返回“不可用”。
+    /// 再读 hw.cpusubtype，子类型 2 是 arm64e；读不到返回“未获得数据”。
     private static func dx4CPUArchitectureText() -> String {
-        guard let cpuType = dx4SysctlInt32(name: "hw.cputype") else { return "不可用" }
+        guard let cpuType = dx4SysctlInt32(name: "hw.cputype") else { return "未获得数据" }
         // 0x0100000C = CPU_TYPE_ARM64
-        guard cpuType == 0x0100000C else { return "不可用" }
+        guard cpuType == 0x0100000C else { return "未获得数据" }
         // 子类型 2 = CPU_SUBTYPE_ARM64E
         if let cpuSubtype = dx4SysctlInt32(name: "hw.cpusubtype"), cpuSubtype == 2 {
             return "arm64e"
@@ -152,14 +158,14 @@ extension DeviceInfo {
     /// 当前音量文本，如“50%”。
     private static func dx4AudioVolumeText() -> String {
         let volume = AVAudioSession.sharedInstance().outputVolume
-        guard volume >= 0 else { return "不可用" }
+        guard volume >= 0 else { return "未获得数据" }
         return String(format: "%.0f%%", volume * 100)
     }
 
-    /// 输出路由文本：多个输出用“、”拼起来；没有输出返回“不可用”。
+    /// 输出路由文本：多个输出用“、”拼起来；没有输出返回“未获得数据”。
     private static func dx4AudioOutputText() -> String {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        guard !outputs.isEmpty else { return "不可用" }
+        guard !outputs.isEmpty else { return "未获得数据" }
         let names = outputs.map { dx4AudioPortName($0.portType) }
         return names.joined(separator: "、")
     }
@@ -187,19 +193,23 @@ extension DeviceInfo {
     }
 
     /// 蓝牙开关状态文本。
-    /// 先读 CBCentralManager.authorization（类属性，读它不会弹窗）：
-    /// 未授权 / 未决定都返回“需要授权”，不初始化 CBCentralManager，不触发系统授权弹窗；
-    /// 只有 .allowedAlways 时才懒初始化 CBCentralManager 读 state。
+    /// 先真的创建 CBCentralManager：iOS 13+ 上创建就会触发系统蓝牙权限弹窗，
+    /// 用户在弹窗里授权后，state 才能读到真实值。原先只查
+    /// CBCentralManager.authorization、不创建 manager，弹窗永远不会出现。
+    /// 弹窗后：拒绝/受限 →“没有权限”；还没回答 →“未获得数据”（2 秒动态刷新再读）；
+    /// 授权后读 state：开/关/重置中；设备真没蓝牙硬件 →“不可用”。
     private static func dx4BluetoothStateText() -> String {
+        // 创建 manager 即触发系统权限弹窗（Info.plist 里已有 NSBluetoothAlwaysUsageDescription）。
+        dx4BluetoothManager.shared.dx4EnsureCreated()
         switch CBCentralManager.authorization {
         case .denied, .restricted:
-            return "需要授权"
+            return "没有权限"
         case .notDetermined:
-            return "需要授权"
+            return "未获得数据"
         case .allowedAlways:
             return dx4BluetoothManager.shared.dx4StateText()
         @unknown default:
-            return "不可用"
+            return "未获得数据"
         }
     }
 }
@@ -208,12 +218,19 @@ extension DeviceInfo {
 
 /// 只持有一个 CBCentralManager，第一次需要读 state 时才创建；
 /// 实例常驻，下次再读 state 时能读到更新后的真实状态，而不是每次都读到 .unknown。
+/// 注意：创建 CBCentralManager 就会触发系统蓝牙权限弹窗（iOS 13+），
+/// 所以不要只查 authorization 而不创建——那样弹窗永远不会出现。
 private final class dx4BluetoothManager {
     static let shared = dx4BluetoothManager()
 
     private lazy var centralManager = CBCentralManager()
 
     private init() {}
+
+    /// 确保 CBCentralManager 已创建（创建即触发系统蓝牙权限弹窗）。
+    func dx4EnsureCreated() {
+        _ = centralManager
+    }
 
     func dx4StateText() -> String {
         switch centralManager.state {
@@ -224,13 +241,13 @@ private final class dx4BluetoothManager {
         case .resetting:
             return "重置中"
         case .unsupported:
-            return "不支持"
+            return "不可用"
         case .unauthorized:
-            return "未授权"
+            return "没有权限"
         case .unknown:
-            return "不可用"
+            return "未获得数据"
         @unknown default:
-            return "不可用"
+            return "未获得数据"
         }
     }
 }
@@ -241,8 +258,11 @@ private final class dx4BluetoothManager {
 /// 第一次被读时才启动；各传感器 0.5 秒间隔，后台队列回调；
 /// 每次回调把最新值写进缓存（NSLock 保护）。
 /// 记“最后读取时间”：超过 5 秒没人读就停掉全部更新（省电），下次再被读时重新启动。
-/// 启动前先判断各传感器是否可用，不可用就不启动、对应项保持“不可用”。
-/// CoreMotion 不需要用户授权弹窗，不用处理权限。
+/// 启动前先判断各传感器是否可用，不可用就不启动、对应项保持“未获得数据”。
+/// 注意：读 CoreMotion 必须配 NSMotionUsageDescription（Info.plist 里已有），
+/// 缺了会被 TCC 直接杀进程（2026-11-29 真机已崩过一次）；启动更新会触发
+/// 系统运动权限弹窗，用户拒绝后回调永远不会来，对应项显示“没有权限”。
+/// 启动/停止全在 stateQueue 串行队列里串行化（H1），不跨线程交错。
 private final class dx4SensorMonitor {
     static let shared = dx4SensorMonitor()
 
@@ -250,6 +270,10 @@ private final class dx4SensorMonitor {
     private let altimeter = CMAltimeter()
     private let lock = NSLock()
     private let stopQueue = DispatchQueue(label: "com.suzuki.systeminfo.dx4SensorStop")
+    /// 启动/停止的状态串行队列：dx4NoteRead 里启动、dx4StopIfIdle 里停止，
+    /// 都在这条队列上串行执行，不会两线程同时看到 isRunning == false 而重复启动，
+    /// 也不会启动与停止交错（H1）。
+    private let stateQueue = DispatchQueue(label: "com.suzuki.systeminfo.dx4SensorState")
 
     private var cachedAcceleration: CMAcceleration?
     private var cachedRotationRate: CMRotationRate?
@@ -265,70 +289,122 @@ private final class dx4SensorMonitor {
 
     // MARK: - 对外读取（每次读取都先记时间、确保已启动）
 
-    /// 加速度文本，如“x=0.01 y=0.02 z=-0.98 m/s²”；无缓存返回“不可用”。
+    /// 加速度文本，如“x=0.01 y=0.02 z=-0.98 m/s²”。
+    /// 缓存空时：先看是不是权限被拒（→“没有权限”），否则是“还没拿到数据”（→“未获得数据”）。
     func dx4AccelerationText() -> String {
         dx4NoteRead()
+        dx4PrimeFromLive()
+        let cached: CMAcceleration?
         lock.lock()
-        defer { lock.unlock() }
-        guard let acceleration = cachedAcceleration else { return "不可用" }
-        return String(format: "x=%.2f y=%.2f z=%.2f m/s²",
-                      acceleration.x, acceleration.y, acceleration.z)
+        cached = cachedAcceleration
+        lock.unlock()
+        if let acceleration = cached {
+            return String(format: "x=%.2f y=%.2f z=%.2f m/s²",
+                          acceleration.x, acceleration.y, acceleration.z)
+        }
+        if Self.dx4MotionDenied() { return "没有权限" }
+        return "未获得数据"
     }
 
-    /// 陀螺仪文本，如“x=0.00 y=0.00 z=0.01 rad/s”；无缓存返回“不可用”。
+    /// 陀螺仪文本，如“x=0.00 y=0.00 z=0.01 rad/s”；无缓存时同上。
     func dx4RotationRateText() -> String {
         dx4NoteRead()
+        dx4PrimeFromLive()
+        let cached: CMRotationRate?
         lock.lock()
-        defer { lock.unlock() }
-        guard let rotationRate = cachedRotationRate else { return "不可用" }
-        return String(format: "x=%.2f y=%.2f z=%.2f rad/s",
-                      rotationRate.x, rotationRate.y, rotationRate.z)
+        cached = cachedRotationRate
+        lock.unlock()
+        if let rotationRate = cached {
+            return String(format: "x=%.2f y=%.2f z=%.2f rad/s",
+                          rotationRate.x, rotationRate.y, rotationRate.z)
+        }
+        if Self.dx4MotionDenied() { return "没有权限" }
+        return "未获得数据"
     }
 
-    /// 磁力计文本，如“x=12.3 y=-45.6 z=20.1 μT”；无缓存返回“不可用”。
+    /// 磁力计文本，如“x=12.3 y=-45.6 z=20.1 μT”；无缓存时同上。
     func dx4MagneticFieldText() -> String {
         dx4NoteRead()
+        dx4PrimeFromLive()
+        let cached: CMMagneticField?
         lock.lock()
-        defer { lock.unlock() }
-        guard let magneticField = cachedMagneticField else { return "不可用" }
-        return String(format: "x=%.1f y=%.1f z=%.1f μT",
-                      magneticField.x, magneticField.y, magneticField.z)
+        cached = cachedMagneticField
+        lock.unlock()
+        if let magneticField = cached {
+            return String(format: "x=%.1f y=%.1f z=%.1f μT",
+                          magneticField.x, magneticField.y, magneticField.z)
+        }
+        if Self.dx4MotionDenied() { return "没有权限" }
+        return "未获得数据"
     }
 
-    /// 气压文本：CMAltimeter 给的是 kPa，×10 换算成 hPa，如“1013.2 hPa”；无缓存返回“不可用”。
+    /// 气压文本：CMAltimeter 给的是 kPa，×10 换算成 hPa，如“1013.2 hPa”；无缓存时同上。
     func dx4PressureText() -> String {
         dx4NoteRead()
+        let cached: Double?
         lock.lock()
-        defer { lock.unlock() }
-        guard let pressureKPa = cachedPressureKPa else { return "不可用" }
-        return String(format: "%.1f hPa", pressureKPa * 10)
+        cached = cachedPressureKPa
+        lock.unlock()
+        if let pressureKPa = cached {
+            return String(format: "%.1f hPa", pressureKPa * 10)
+        }
+        if Self.dx4MotionDenied() { return "没有权限" }
+        return "未获得数据"
     }
 
-    /// 相对海拔文本：CMAltimeter 给的是相对海拔（米），如“+1.2 m”；无缓存返回“不可用”。
+    /// 相对海拔文本：CMAltimeter 给的是相对海拔（米），如“+1.2 m”；无缓存时同上。
     func dx4RelativeAltitudeText() -> String {
         dx4NoteRead()
+        let cached: Double?
+        lock.lock()
+        cached = cachedRelativeAltitude
+        lock.unlock()
+        if let relativeAltitude = cached {
+            return String(format: "%+.1f m", relativeAltitude)
+        }
+        if Self.dx4MotionDenied() { return "没有权限" }
+        return "未获得数据"
+    }
+
+    /// 运动权限是否被拒：CMMotionActivityManager 的授权状态与 CMMotionManager
+    /// 共用同一个“运动与健身”系统开关（kTCCServiceMotion），用户在启动
+    /// CMMotionManager 更新时弹出的弹窗里拒绝后，这里就是 .denied。
+    /// 注意：只在缓存为空时查这个——缓存里已有数据就直接显示数据，
+    /// 不会被误判；查不到权限状态时按“没被拒”处理，显示“未获得数据”。
+    private static func dx4MotionDenied() -> Bool {
+        let status = CMMotionActivityManager.authorizationStatus()
+        return status == .denied || status == .restricted
+    }
+
+    /// 把 CMMotionManager 当前已有的最新读数（若有）同步进缓存。
+    /// 刚启动时第一次回调还没到，accelerometerData 等是 nil；但只要更新
+    /// 已跑起来，这里就能拿到最新值，不用等 2 秒定时器（F2）。
+    /// CMAltimeter 没有同步取最新值的接口，气压/海拔只能等回调。
+    private func dx4PrimeFromLive() {
         lock.lock()
         defer { lock.unlock() }
-        guard let relativeAltitude = cachedRelativeAltitude else { return "不可用" }
-        return String(format: "%+.1f m", relativeAltitude)
+        if cachedAcceleration == nil, let a = motionManager.accelerometerData?.acceleration {
+            cachedAcceleration = a
+        }
+        if cachedRotationRate == nil, let r = motionManager.gyroData?.rotationRate {
+            cachedRotationRate = r
+        }
+        if cachedMagneticField == nil, let m = motionManager.magnetometerData?.magneticField {
+            cachedMagneticField = m
+        }
     }
 
     // MARK: - 启动 / 停止
 
     /// 记一次读取时间；没在跑就启动；并重新安排 5 秒后的停表检查。
+    /// 启动判断 + 启动本身都在 stateQueue 上串行执行（H1）：两线程同时
+    /// 进入也不会都看到 isRunning == false 而重复启动。
     private func dx4NoteRead() {
-        var shouldStart = false
-        lock.lock()
-        lastReadTime = Date()
-        if !isRunning {
-            shouldStart = true
-        }
-        lock.unlock()
-        if shouldStart {
-            let started = dx4StartUpdates()
-            lock.lock()
-            isRunning = started
-            lock.unlock()
+        stateQueue.sync {
+            lastReadTime = Date()
+            if !isRunning {
+                isRunning = dx4StartUpdates()
+            }
         }
         dx4ScheduleStop()
     }
@@ -407,16 +483,14 @@ private final class dx4SensorMonitor {
     }
 
     /// 5 秒到期时的检查：最后读取时间距今 ≥ 5 秒才停。
+    /// 判断 + 停止都在 stateQueue 上串行执行（H1），不会和启动交错，
+    /// 不会出现 isRunning == true 但传感器已被停掉的情况。
     private func dx4StopIfIdle() {
-        var shouldStop = false
-        lock.lock()
-        if isRunning && Date().timeIntervalSince(lastReadTime) >= 5.0 {
-            isRunning = false
-            shouldStop = true
-        }
-        lock.unlock()
-        if shouldStop {
-            dx4StopUpdates()
+        stateQueue.sync {
+            if isRunning && Date().timeIntervalSince(lastReadTime) >= 5.0 {
+                isRunning = false
+                dx4StopUpdates()
+            }
         }
     }
 }

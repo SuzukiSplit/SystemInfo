@@ -8,14 +8,16 @@ import Darwin
 //   2. 目录枚举（越狱环境）：/Applications（系统 App）+
 //      /var/containers/Bundle/Application（用户 App）
 //   3. 都拿不到：只返回一项“状态：需要越狱才能查看”
-// 拿不到的项一律返回“不可用”，绝不崩溃、绝不编假数据。
+// 拿不到的项一律返回“未获得数据”，绝不崩溃、绝不编假数据。
+// 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
+// “不可用”只留给真正没有这项能力/接口的情况。
 // 只用 iOS 16 能用的 API。本文件所有辅助都以 dx5 开头，避免和其他文件重名。
 
 /// 一个 App 的最小信息（内部用，不对外暴露）
 private struct dx5InstalledApp {
     let name: String?       // 显示名，拿不到为 nil（展示时用 Bundle ID 代替）
     let bundleID: String    // 去重键
-    let bundleURL: URL?     // 拿不到为 nil（大小记“不可用”，App 仍列出）
+    let bundleURL: URL?     // 拿不到为 nil（大小记“未获得数据”，App 仍列出）
     let size: Int64?        // bundle 目录累加字节数，算不出为 nil
 }
 
@@ -40,6 +42,15 @@ extension DeviceInfo {
     }
 
     // MARK: - 第一条路：LSApplicationWorkspace（私有接口）
+
+    /// 安全地调一个无参方法：对象不响应就返回 nil，不抛异常（C1）。
+    /// NSObject.perform 遇到对象不响应的方法会抛 NSInvalidArgumentException
+    ///（unrecognized selector），Swift 侧无 @try 兜底，直接 SIGABRT。
+    /// 私有接口的 selector 苹果随时可能改名/删掉，必须先 responds(to:) 判断。
+    private static func dx5SafePerform(_ target: NSObjectProtocol, _ selector: Selector) -> Unmanaged<AnyObject>? {
+        guard target.responds(to: selector) else { return nil }
+        return target.perform(selector)
+    }
 
     /// 经 dlopen + dlsym(objc_getClass) 拿 LSApplicationWorkspace，
     /// 调 defaultWorkspace 再调 allApplications（不行再试 allInstalledApplications）。
@@ -67,14 +78,15 @@ extension DeviceInfo {
         }
 
         // defaultWorkspace 是类方法，返回单例 workspace 对象。
-        guard let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject else {
+        // 先 responds(to:) 判断（C1），不响应就返回 nil，不直接 perform。
+        guard let workspace = dx5SafePerform(workspaceClass, NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject else {
             return nil
         }
 
         // 先试 allApplications，再试 allInstalledApplications，拿到非空数组为止。
         var rawApps: [AnyObject]?
         for selectorName in ["allApplications", "allInstalledApplications"] {
-            if let value = workspace.perform(NSSelectorFromString(selectorName))?.takeUnretainedValue() as? [AnyObject],
+            if let value = dx5SafePerform(workspace, NSSelectorFromString(selectorName))?.takeUnretainedValue() as? [AnyObject],
                !value.isEmpty {
                 rawApps = value
                 break
@@ -86,15 +98,15 @@ extension DeviceInfo {
         for raw in rawApps {
             guard let proxy = raw as? NSObject else { continue }
             // bundleIdentifier 是去重键，拿不到就跳过这一条（不编假 ID）。
-            guard let bundleID = proxy.perform(NSSelectorFromString("bundleIdentifier"))?.takeUnretainedValue() as? String,
+            guard let bundleID = dx5SafePerform(proxy, NSSelectorFromString("bundleIdentifier"))?.takeUnretainedValue() as? String,
                   !bundleID.isEmpty else {
                 continue
             }
-            let name = proxy.perform(NSSelectorFromString("localizedName"))?.takeUnretainedValue() as? String
+            let name = dx5SafePerform(proxy, NSSelectorFromString("localizedName"))?.takeUnretainedValue() as? String
             // bundleURL 优先，拿不到再试 applicationBundleURL；两个都没有时大小为 nil。
-            var bundleURL = proxy.perform(NSSelectorFromString("bundleURL"))?.takeUnretainedValue() as? URL
+            var bundleURL = dx5SafePerform(proxy, NSSelectorFromString("bundleURL"))?.takeUnretainedValue() as? URL
             if bundleURL == nil {
-                bundleURL = proxy.perform(NSSelectorFromString("applicationBundleURL"))?.takeUnretainedValue() as? URL
+                bundleURL = dx5SafePerform(proxy, NSSelectorFromString("applicationBundleURL"))?.takeUnretainedValue() as? URL
             }
             let size = bundleURL.flatMap { dx5AppSize(at: $0) }
             apps.append(dx5InstalledApp(
@@ -181,8 +193,10 @@ extension DeviceInfo {
     // MARK: - App 大小
 
     /// 用 FileManager 枚举 bundle 目录，累加文件大小。
-    /// 枚举失败（目录打不开 / 中途出错）返回 nil，该 App 大小记“不可用”，不拖垮整个列表。
+    /// 枚举失败（目录打不开 / 中途出错）返回 nil，该 App 大小记“未获得数据”，不拖垮整个列表。
     /// 跳过符号链接指向的外部路径（不跟随、不计大小、不下钻），防循环。
+    /// 单个 App 最多枚举 10,000 个文件（H4）：越狱环境下几百个 App × 每个几千文件
+    /// 全量枚举会拖几秒到几十秒；超限按算不出来处理（大小记“未获得数据”，排序时排最后）。
     private static func dx5AppSize(at bundleURL: URL) -> Int64? {
         let fm = FileManager.default
         var failed = false
@@ -198,7 +212,12 @@ extension DeviceInfo {
             return nil
         }
         var total: Int64 = 0
+        var fileCount = 0
         while let url = enumerator.nextObject() as? URL {
+            fileCount += 1
+            if fileCount > 10_000 {
+                return nil
+            }
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isDirectoryKey]) else {
                 continue
             }
@@ -248,10 +267,10 @@ extension DeviceInfo {
         return InfoSection(title: "已安装 App", items: items)
     }
 
-    /// 大小格式化：≥1 GB 显示“X.X GB”，否则“X.X MB”，一位小数；算不出显示“不可用”。
+    /// 大小格式化：≥1 GB 显示“X.X GB”，否则“X.X MB”，一位小数；算不出显示“未获得数据”。
     /// 换算用十进制（1 GB = 1,000,000,000 字节，1 MB = 1,000,000 字节），与本工程存储分组一致。
     private static func dx5FormatAppSize(_ bytes: Int64?) -> String {
-        guard let bytes else { return "不可用" }
+        guard let bytes else { return "未获得数据" }
         if bytes >= 1_000_000_000 {
             return String(format: "%.1f GB", Double(bytes) / 1_000_000_000.0)
         }
