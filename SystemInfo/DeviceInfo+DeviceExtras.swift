@@ -124,6 +124,33 @@ extension DeviceInfo {
 
     // MARK: - dx1 辅助函数（全部定义在本文件，不用 DeviceInfo.swift 的 private 辅助）
 
+    // MARK: - MGCopyAnswer 实时查询（只读）
+    //
+    // 从 /usr/lib/libMobileGestalt.dylib 里动态解析 MGCopyAnswer，
+    // 遵循 CoreFoundation 的 +1 Copy 规则（takeRetainedValue 交给 ARC）。
+    // 只读序列号 / UDID / IMEI / 设备颜色，不写系统缓存，不依赖已删的
+    // MobileGestalt.swift（Erosion-CN 配置页）。
+
+    private typealias MGCopyAnswerFn = @convention(c) (CFString) -> Unmanaged<CFTypeRef>?
+
+    private static let mgCopyAnswerFn: MGCopyAnswerFn? = {
+        let handle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_LOCAL)
+        guard let sym = dlsym(handle ?? UnsafeMutableRawPointer(bitPattern: -2), "MGCopyAnswer") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: MGCopyAnswerFn.self)
+    }()
+
+    /// 实时查询一个键的当前值（系统实际返回的值）。查不到返回 nil。
+    private static func mgQueryLiveRaw(forKey key: String) -> Any? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        guard let fn = mgCopyAnswerFn, !key.isEmpty else { return nil }
+        return fn(key as CFString)?.takeRetainedValue()
+        #else
+        return nil
+        #endif
+    }
+
     /// MobileGestalt 键值取字符串：是字符串且非空才显示，否则“未获得数据”。
     private static func dx1MGString(forKey key: String) -> String {
         guard let raw = mgQueryLiveRaw(forKey: key),
