@@ -58,7 +58,9 @@ extension DeviceInfo {
         guard handle != nil else { return nil }
 
         // dlsym 取 objc_getClass（在 libobjc 里，RTLD_DEFAULT 能找到）。
-        guard let sym = dlsym(RTLD_DEFAULT, "objc_getClass") else { return nil }
+        // RTLD_DEFAULT 是 C 宏 ((void *) -2)，Swift 导不进来（"structure not supported"），
+        // 用等价的裸指针代替：bitPattern -2 就是 RTLD_DEFAULT 的值。
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_getClass") else { return nil }
         let objcGetClass = unsafeBitCast(sym, to: dx5ObjcGetClassFunction.self)
         guard let workspaceClass = "LSApplicationWorkspace".withCString({ objcGetClass($0) }) as? NSObject.Type else {
             return nil

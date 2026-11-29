@@ -1,6 +1,9 @@
 import Foundation
 import Darwin
 import SystemConfiguration
+// CaptiveNetwork 在新 SDK 里是独立子模块，光 import SystemConfiguration 导不进来
+// CNCopyCurrentNetworkInfo / kCNNetworkInfoKeySSID，必须显式 import 这个子模块。
+import SystemConfiguration.CaptiveNetwork
 import CoreTelephony
 
 // MARK: - 网络扩展项
@@ -80,43 +83,24 @@ extension DeviceInfo {
 
     // MARK: - DNS 服务器
 
-    /// DNS 服务器（libresolv 的 res_ninit，公开 C API）。
-    /// res_ninit 返回非 0 或没有 DNS → “不可用”。
-    /// 注意：res_state 在 Swift 里是 UnsafeMutablePointer<__res_state> 的别名，
-    /// 所以 res_ninit / res_nclose 的实际签名是 res_ninit(_ statp: res_state) -> Int32
-    /// 和 res_nclose(_ statp: res_state) -> Void，传 &state 即可。
-    /// 用完要 res_nclose 释放（只在 res_ninit 成功后调用）。
+    /// DNS 服务器（读 /etc/resolv.conf，解析 nameserver 行）。
+    /// 原先用 libresolv 的 res_ninit / __res_state，但 iOS 的 Swift 里导不出
+    /// resolv.h 这几个符号（__res_state、res_ninit、res_nclose 均不在作用域），
+    /// 改读系统 DNS 配置文件：沙盒 App 可读，读不到或没有 nameserver 行 → “不可用”。
+    /// 返回多个时用“、”连接，去重，顺序按文件里的顺序。
     private static func dx3DNSServers() -> String {
-        var state = __res_state()
-        guard res_ninit(&state) == 0 else {
+        guard let content = try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8) else {
             return "不可用"
         }
-        defer { res_nclose(&state) }
-
-        let count = Int(state.nscount)
-        guard count > 0 else {
-            return "不可用"
-        }
-
-        // nsaddr_list 在 Swift 里是 (sockaddr_in, sockaddr_in, sockaddr_in) 元组，
-        // 不能直接下标，须先 withMemoryRebound 成 sockaddr_in 数组再按下标取。
-        let servers: [String] = withUnsafePointer(to: &state.nsaddr_list) { listPtr in
-            listPtr.withMemoryRebound(to: sockaddr_in.self, capacity: count) { addrPtr in
-                (0..<count).compactMap { index -> String? in
-                    var sin = addrPtr[index]
-                    guard sin.sin_family == sa_family_t(AF_INET) else {
-                        return nil
-                    }
-                    var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                    let result = withUnsafePointer(to: &sin.sin_addr) { addrInPtr in
-                        inet_ntop(AF_INET, addrInPtr, &buffer, socklen_t(buffer.count))
-                    }
-                    guard result != nil else {
-                        return nil
-                    }
-                    let ip = String(cString: buffer)
-                    return ip.isEmpty ? nil : ip
-                }
+        var servers: [String] = []
+        for line in content.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("nameserver") else { continue }
+            let parts = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 2 else { continue }
+            let ip = String(parts[1])
+            if !ip.isEmpty && !servers.contains(ip) {
+                servers.append(ip)
             }
         }
         guard !servers.isEmpty else {

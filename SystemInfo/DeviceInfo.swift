@@ -257,17 +257,22 @@ enum DeviceInfo {
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
         }
 
-        let perCPU = Int(CPU_LOAD_INFO_COUNT)
+        // CPU_LOAD_INFO_COUNT 是 C 宏 (sizeof(struct processor_cpu_load_info)/sizeof(integer_t))，
+        // Swift 导不进来，这里直接算：每个 CPU 的 tick 数 = 结构体大小 / integer_t 大小（= 4）。
+        // processor_cpu_load_info 和 PROCESSOR_CPU_LOAD_INFO 在同一个头文件里，前者能用。
+        let perCPU = MemoryLayout<processor_cpu_load_info>.size / MemoryLayout<integer_t>.size
         var idle: UInt64 = 0
         var total: UInt64 = 0
         for i in 0..<Int(cpuCount) {
             let base = i * perCPU
-            let user = ticks(info[base + Int(CPU_STATE_USER)])
-            let system = ticks(info[base + Int(CPU_STATE_SYSTEM)])
-            let nice = ticks(info[base + Int(CPU_STATE_NICE)])
+            let userTicks = ticks(info[base + Int(CPU_STATE_USER)])
+            // 注意：别用 system / nice 当局部变量名——它们是 C 库函数名（system(3)、nice(3)），
+            // 编译器在类型推断失败时会被名字干扰，报出误导性的 String 类型错误。
+            let systemTicks = ticks(info[base + Int(CPU_STATE_SYSTEM)])
+            let niceTicks = ticks(info[base + Int(CPU_STATE_NICE)])
             let idleTicks = ticks(info[base + Int(CPU_STATE_IDLE)])
             idle += idleTicks
-            total += user + system + nice + idleTicks
+            total += userTicks + systemTicks + niceTicks + idleTicks
         }
 
         let current = (idle: idle, total: total)
