@@ -499,7 +499,7 @@ final class BatteryDetailViewModel: ObservableObject {
     /// 电量采样（预测用）：(时间, 电量 0...1)，保留最近 10 分钟、最多 300 个（V2-F11）。
     @Published var levelSamples: [(date: Date, level: Double)] = []
     /// 功率采样（曲线用）：最近 90 次（2 秒 × 90 = 3 分钟），充电为正、放电为负。
-    @Published var powerSamples: [PowerSample] = []
+    @Published fileprivate var powerSamples: [PowerSample] = []
     /// 系统热状态 + 低电量模式（公开 API，随 2 秒刷新一起读）。
     @Published var thermalState: ProcessInfo.ThermalState = .nominal
     @Published var isLowPowerMode = false
@@ -695,7 +695,7 @@ final class BatteryDetailViewModel: ObservableObject {
     }
     /// 分流条模式：充电 → 只画入电池一段；放电 → 整条琥珀；
     /// 无功率或方向未知 → 只有底轨（V2-H20）。
-    var flowBarMode: MWPowerFlowBarMode {
+    fileprivate var flowBarMode: MWPowerFlowBarMode {
         guard powerWatts != nil, chargeDirection != .unknown else { return .none }
         return isCharging ? .charging : .discharging
     }
