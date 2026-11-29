@@ -558,8 +558,13 @@ enum DeviceInfo {
         let scale = screen.scale
         let widthPt = bounds.width
         let heightPt = bounds.height
-        let widthPx = Int(widthPt * scale)
-        let heightPx = Int(heightPt * scale)
+        // 物理像素直接读 nativeBounds（真机像素），不用 bounds × scale：
+        // 工程原来没有启动屏（UILaunchScreen），App 会跑在兼容模式，
+        // bounds 是兼容尺寸，算出来的像素数就不是真机分辨率。
+        // nativeBounds 不受兼容模式影响，永远是屏幕真实像素。
+        let native = screen.nativeBounds
+        let widthPx = Int(native.width)
+        let heightPx = Int(native.height)
 
         let sizeText = String(format: "%.0f × %.0f pt", widthPt, heightPt)
         let resolutionText = "\(widthPx) × \(heightPx) px"
