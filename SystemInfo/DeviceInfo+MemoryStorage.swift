@@ -119,18 +119,22 @@ extension DeviceInfo {
     }
 
     /// 字节数换算成 GB 文本（内存按二进制 1 GiB = 1,073,741,824 字节，保留一位小数）。
+    /// V2-H5：en_US_POSIX locale，小数点恒为 "."。
     private static func dx2FormatGiB(bytes: UInt64) -> String {
-        return String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
+        return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), Double(bytes) / 1_073_741_824.0)
     }
 
     /// 字节数换算成 GB 文本（存储按十进制 1 GB = 1,000,000,000 字节，保留一位小数）。
+    /// V2-H5：en_US_POSIX locale，小数点恒为 "."。
     private static func dx2StorageGBText(bytes: Int64) -> String {
-        return String(format: "%.1f GB", Double(bytes) / 1_000_000_000.0)
+        return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), Double(bytes) / 1_000_000_000.0)
     }
 
-    /// 内存压力：按 (空闲页 + 非活跃页) / 总页数 的比例估算，不是系统官方的压力等级。
-    /// 总页数 = free + active + inactive + wire + speculative。
+    /// 内存压力：按 (空闲页 + 非活跃页 + 推测性页) / 总页数 的比例估算，不是系统官方的压力等级。
+    /// V2-H7：分子口径与 freeMemory()（DeviceInfo.swift）统一成 free + inactive + speculative，
+    /// 并在文案注明口径；分母仍是 free + active + inactive + wire + speculative。
     /// ≥35% → 正常（估算），15%–35% → 偏高（估算），<15% → 紧张（估算）。
+    /// 阈值 35%/15% 是估算值（无官方定义），保留“估算”说明。
     private static func dx2MemoryPressureText(stats: vm_statistics_data_t) -> String {
         let free = UInt64(stats.free_count)
         let active = UInt64(stats.active_count)
@@ -139,7 +143,7 @@ extension DeviceInfo {
         let speculative = UInt64(stats.speculative_count)
         let total = free + active + inactive + wire + speculative
         guard total > 0 else { return "未获得数据" }
-        let ratio = Double(free + inactive) / Double(total)
+        let ratio = Double(free + inactive + speculative) / Double(total)
         if ratio >= 0.35 {
             return "正常（估算）"
         } else if ratio >= 0.15 {

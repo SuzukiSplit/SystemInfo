@@ -19,12 +19,12 @@
 | CPU | 架构、频率（无公开 API，显示“不可用”）、温度（无公开 API，显示“不可用”） |
 | 系统 | 时区、语言、地区、键盘语言、系统启动时间、旁白 VoiceOver、粗体文字、减弱动态效果 |
 | 音频 | 当前音量、输出路由、静音状态（无公开 API，显示“不可用”） |
-| 蓝牙 | 开关状态、已连接设备数（不扫描无法枚举，显示“不可用”） |
+| 蓝牙 | 开关状态、已连接设备数（不扫描无法枚举，显示“未获得数据”） |
 | 已安装 App | 前 20 个（按大小排序，含名字、Bundle ID、大小）；拿不到时整组显示“需要越狱才能查看” |
 
 另外支持：
 
-- **实时刷新**：列表顶部有个“实时刷新”开关（默认开），打开后每 2 秒自动更新 18 个动态信息（CPU 占用、运行时间、电量、充电状态、存储已用/可用、可用内存、活跃内存、空闲内存、连接类型、IP 地址、网络实时速度、亮度、当前音量、加速度、陀螺仪、磁力计、气压）；关掉就只手动下拉刷新。静态信息（型号、芯片、系统版本、存储总量等）只读一次，不重复刷。
+- **实时刷新**：列表顶部有个“实时刷新”开关（默认开），打开后每 2 秒自动更新 31 个动态信息——基础 10 个（CPU 占用、运行时间、电量、充电状态、存储已用、存储可用、可用内存、连接类型、IP 地址、网络实时速度）、电池 8 个（电池容量、设计容量、循环次数、电池温度、充电/放电功率、电池健康度、电池电压、电池电流）、内存 5 个（活跃内存、非活跃内存、联动内存、空闲内存、内存压力）、传感器/媒体 8 个（亮度、当前音量、加速度、陀螺仪、磁力计、气压、相对海拔、蓝牙开关状态）；关掉就只手动下拉刷新。静态信息（型号、芯片、系统版本、存储总量等）只读一次，不重复刷。
 - **一键复制/分享**：点右上角的分享按钮，把全部信息拼成一段格式化的中文文本，复制到剪贴板，同时弹出系统分享框。实时刷新开着时，复制的就是最新值。
 - **下拉刷新**：列表往下拉，重新读取一次信息。
 
@@ -40,10 +40,10 @@
 以下信息没有公开 API 或需要特殊权限，显示“不可用”：
 
 - 文件系统类型、蜂窝信号强度、CPU 频率/温度、静音状态、环境光：没有公开 API
-- Wi-Fi 名称：需要 `com.apple.developer.networking.wifi-info` entitlement，没有会显示“不可用”
-- MAC 地址：iOS 7 起系统返回占位值 `02:00:00:00:00:00`，显示“不可用”
-- 运营商名称：`CTCarrier` 已废弃，多数情况下读不到，显示“不可用”
-- 已连接蓝牙设备数：不扫描无法枚举，显示“不可用”
+- Wi-Fi 名称：需要 `com.apple.developer.networking.wifi-info` entitlement，没有该 entitlement 时显示“没有权限”；Wi-Fi 没开或没连上时显示“未获得数据”
+- MAC 地址：iOS 7 起系统返回占位值 `02:00:00:00:00:00`，读到占位值显示“没有权限”；读不到显示“未获得数据”
+- 运营商名称：`CTCarrier` 已废弃，多数情况下读不到，显示“未获得数据”
+- 已连接蓝牙设备数：不扫描无法枚举，显示“未获得数据”
 
 以下信息走了私有接口，普通侧载拿不到、越狱/TrollStore 安装时可用：
 
@@ -52,7 +52,7 @@
 
 序列号/UDID/IMEI 走 MobileGestalt 实时查询，普通侧载也能用。不在对照表里的机型：型号显示原始机型标识，PPI 显示“不可用”。
 
-任何一项拿不到都会显示“不可用”，不会闪退。
+拿不到的项不会闪退，按没有权限 / 未获得数据 / 不可用三档显示。
 
 ## 隐私
 
@@ -88,20 +88,20 @@ SystemInfo/
 │   ├── GlassStyle.swift       # 液态玻璃样式：applyGlassCard / 玻璃按钮 / 玻璃容器，全部包在 #available 里
 │   ├── BatteryDetailView.swift # 电池详情页：大字电量 + 容量对照条 + 功率流向图 + 电池细节（数据复用 collectDynamic 的电池项）
 │   ├── Info.plist             # 最小配置
-│   └── Assets.xcassets/       # App 图标（纯色占位，可自行替换）
+│   └── Assets.xcassets/       # App 图标（发光圆环图标）
 └── README.md
 ```
 
 - 目标：iPhone，iOS 16.0+
 - 语言：Swift + SwiftUI
 - Bundle ID：`com.suzuki.systeminfo`
-- 版本：1.5
+- 版本：1.6
 
 ## 技术说明
 
 - 机型标识用 `sysctlbyname("hw.machine")`，型号中文名、芯片、发布日期、系统版本范围、PPI 用内置对照表（iPhone 6 到 iPhone 18 全系，共 54 个机型标识、44 款机型；数据来自开源框架 kudit/Device，只取数据）。
 - CPU 占用用 `host_processor_info`（`PROCESSOR_CPU_LOAD_INFO`）两次采样算差值，第一次采样只存基线；做法参考 tobecrazy/Arithmetic 的实时刷新思路，但它的 CPU 占用返回的是随机假数据，这里是真的采样值。
-- 实时刷新用 `Task.sleep` 做的 2 秒循环，只刷动态值（现在共 18 个，见实时刷新一节），静态值不动；开关关掉时循环跳过刷新。动态值标签名在 `collectDynamic` 与各分组构建处严格一致，定时刷新按组名 + 标签名合并。
+- 实时刷新用 `Task.sleep` 做的 2 秒循环，只刷动态值（现在共 31 个，见实时刷新一节），静态值不动；开关关掉时循环跳过刷新。动态值标签名在 `collectDynamic` 与各分组构建处严格一致，定时刷新按组名 + 标签名合并。
 - 连接类型用一个持久的 `NWPathMonitor`（只建一次），首次调用最多等 2 秒，之后读缓存；定时刷新直接读缓存，不等待。
 - 1.3 新增：液态玻璃只用苹果官方接口（`.glassEffect()`、`.glassEffect(.regular, in: .rect(cornerRadius: 16))`、`GlassEffectContainer`、`.buttonStyle(.glass)`），全部包在 `if #available(iOS 26, *)` 里，低版本原样回落。
-- 1.2 新增：运行时间用 `ProcessInfo.processInfo.systemUptime`；网络实时速度用 `getifaddrs` 的 `if_data` 字节计数两次采样算差值；内存细分用 `host_statistics` 的 `vm_statistics`；存储细分用 `volumeAvailableCapacityForImportantUsageKey` / `volumeAvailableCapacityForOpportunisticUsageKey`；Wi-Fi 名称用 `CNCopyCurrentNetworkInfo`（需 wifi-info entitlement）；DNS 用 libresolv `res_ninit`；传感器用 CoreMotion 单例缓存（5 秒无人读自动停，省电）；CPU 架构用 `sysctlbyname("hw.cputype"/"hw.cpusubtype")`；音量与输出路由用 `AVAudioSession`；蓝牙真的创建 `CBCentralManager` 触发系统权限弹窗（没授权显示“没有权限”），已安装 App 先试 LSApplicationWorkspace（dlopen 私有框架），再试目录枚举，拿不到整组显示“需要越狱才能查看”。
+- 1.2 新增：运行时间用 `ProcessInfo.processInfo.systemUptime`；网络实时速度用 `getifaddrs` 的 `if_data` 字节计数两次采样算差值；内存细分用 `host_statistics` 的 `vm_statistics`；存储细分用 `volumeAvailableCapacityForImportantUsageKey` / `volumeAvailableCapacityForOpportunisticUsageKey`；Wi-Fi 名称用 `CNCopyCurrentNetworkInfo`（需 wifi-info entitlement）；DNS 用 libresolv `res_ninit`；传感器用 CoreMotion 单例缓存（实时刷新开着时持续采集，关掉/进后台 5 秒后停）；CPU 架构用 `sysctlbyname("hw.cputype"/"hw.cpusubtype")`；音量与输出路由用 `AVAudioSession`；蓝牙真的创建 `CBCentralManager` 触发系统权限弹窗（没授权显示“没有权限”），已安装 App 先试 LSApplicationWorkspace（dlopen 私有框架），再试目录枚举，拿不到整组显示“需要越狱才能查看”。

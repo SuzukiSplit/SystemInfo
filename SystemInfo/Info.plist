@@ -17,15 +17,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5</string>
+	<string>1.6</string>
 	<key>CFBundleVersion</key>
-	<string>1.5</string>
+	<string>1.6</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>用于显示蓝牙开关状态。仅在系统已授予蓝牙权限时读取，不会主动请求授权。</string>
+	<string>用于显示蓝牙开关状态。首次打开时会请求蓝牙权限，授权后才能读取开关状态。</string>
 	<key>NSMotionUsageDescription</key>
-	<string>用于显示加速度计和陀螺仪的实时读数。仅在“传感器”分组刷新时读取，不会后台持续采集。</string>
+	<string>用于显示加速度计、陀螺仪等传感器的实时读数。实时刷新开启时每 2 秒读取一次；App 进入后台后停止采集。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

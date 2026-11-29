@@ -52,6 +52,13 @@ enum DeviceInfo {
     /// 注意：只在后台线程调用——内部会等网络状态（首次最多 2 秒），
     /// 并为 CPU 占用采一次基线（约 0.2 秒）。
     static func collectAll() -> [InfoSection] {
+        // V2-F8：首次收集先启动传感器、等首个回调（最多 0.5 秒）再拼 sensorSection()，
+        // 否则首屏 5 项必是“未获得数据”。只等第一次，后续 collectAll（下拉刷新）
+        // 与 collectDynamic（2 秒定时）都不等。dx4PrimeFromLive 保留在 SensorsMedia 里。
+        if sensorPrimeFirstTime() {
+            _ = sensorSection() // 只为触发 dx4NoteRead 启动传感器，结果丢弃
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         // 先采一次 CPU 基线和网络字节基线，0.2 秒后再采一次，这样设备组第一次就能显示占用率和网速
         _ = cpuUsage()
         _ = networkSpeed()
@@ -86,6 +93,19 @@ enum DeviceInfo {
         ]
     }
 
+    /// V2-F8：传感器首屏预热只做一次的标记（NSLock 保护，collectAll 在后台线程跑）。
+    private static let sensorPrimeLock = NSLock()
+    private static var sensorPrimeDone = false
+
+    /// 第一次调用返回 true（并记下已做过），之后一律返回 false。
+    private static func sensorPrimeFirstTime() -> Bool {
+        sensorPrimeLock.lock()
+        defer { sensorPrimeLock.unlock() }
+        if sensorPrimeDone { return false }
+        sensorPrimeDone = true
+        return true
+    }
+
     /// 在主线程执行一段代码（H5）：已在主线程就直接执行，否则同步跳到主线程。
     /// collectAll 在后台线程跑，但 UITextInputMode.activeInputModes 这类 UIKit 调用
     /// 必须在主线程执行（还会触发键盘扩展加载）；不用这个 helper 直接调有版本相关风险。
@@ -95,7 +115,8 @@ enum DeviceInfo {
         return DispatchQueue.main.sync(execute: work)
     }
 
-    /// 只收集动态值（定时刷新用，不碰静态值），共 29 个
+    /// 只收集动态值（定时刷新用，不碰静态值），共 31 个
+    /// （10 基础 + 8 电池 + 5 内存 + 8 传感器/媒体，V2-F6：原注释 29 漏数了新加的电压/电流 2 项）
     static func collectDynamic() -> [DynamicValue] {
         return [
             DynamicValue(section: "设备", label: "CPU 占用", value: cpuUsageText()),
@@ -109,6 +130,17 @@ enum DeviceInfo {
             DynamicValue(section: "网络", label: "IP 地址", value: ipAddress()),
             DynamicValue(section: "网络", label: "实时速度", value: networkSpeedText())
         ] + extraBatteryDynamicValues() + extraMemoryDynamicValues() + sensorsMediaDynamicValues()
+    }
+
+    /// 只收集电池组动态值（供电池详情页用，V2-H3）：
+    /// 电量 + 充电状态 + extraBatteryDynamicValues() 的 8 项，共 10 项。
+    /// 不跑 CPU / 内存 / 网络 / 传感器采集，所以不碰 previousCPULoad /
+    /// previousNetBytes 基线（V2-H2 的互偷根源之一）。不改 collectDynamic() 的行为。
+    static func collectBatteryDynamic() -> [DynamicValue] {
+        return [
+            DynamicValue(section: "电池", label: "电量", value: batteryLevelText()),
+            DynamicValue(section: "电池", label: "充电状态", value: batteryStateText())
+        ] + extraBatteryDynamicValues()
     }
 
     /// 把全部信息拼成一段格式化的中文文本（用于复制/分享）
@@ -133,12 +165,13 @@ enum DeviceInfo {
         let model = modelTable[machine]
         let cores = ProcessInfo.processInfo.processorCount
         return InfoSection(title: "设备", items: [
-            InfoItem(label: "设备名称", value: UIDevice.current.name),
+            // V2-H1：UIDevice 必须在主线程读（collectAll 在后台线程跑），走 mainSync。
+            InfoItem(label: "设备名称", value: mainSync { UIDevice.current.name }),
             InfoItem(label: "型号", value: model?.name ?? machine),
             InfoItem(label: "机型标识", value: machine),
             InfoItem(label: "芯片", value: model?.chip ?? "未获得数据"),
             InfoItem(label: "发布日期", value: model?.releaseDate ?? "未获得数据"),
-            InfoItem(label: "系统版本", value: "iOS \(UIDevice.current.systemVersion)"),
+            InfoItem(label: "系统版本", value: mainSync { "iOS \(UIDevice.current.systemVersion)" }),
             InfoItem(label: "系统版本范围", value: osRangeText(for: model)),
             InfoItem(label: "处理器核心数", value: cores > 0 ? "\(cores) 核" : "未获得数据"),
             InfoItem(label: "CPU 占用", value: cpuUsageText()),
@@ -276,16 +309,21 @@ enum DeviceInfo {
         // Swift 导不进来，这里直接算：每个 CPU 的 tick 数 = 结构体大小 / integer_t 大小（= 4）。
         // processor_cpu_load_info 和 PROCESSOR_CPU_LOAD_INFO 在同一个头文件里，前者能用。
         let perCPU = MemoryLayout<processor_cpu_load_info>.size / MemoryLayout<integer_t>.size
+        // V2-C1：host_processor_info 返回的 cpuInfoCount（integer_t 个数）是数组唯一的长度证明，
+        // 下标最大到 cpuCount * perCPU - 1，不满足就返回 nil，防 SDK/内核改结构体定义后越界读。
+        guard perCPU > 0, Int(cpuInfoCount) >= Int(cpuCount) * perCPU else { return nil }
         var idle: UInt64 = 0
         var total: UInt64 = 0
         for i in 0..<Int(cpuCount) {
             let base = i * perCPU
-            let userTicks = ticks(info[base + Int(CPU_STATE_USER)])
+            // V2-C2：cpu_ticks 在头文件里是 unsigned int，integer_t 是有符号 Int32，
+            // 超 Int32.max 会变负再被当成 0；按位转 UInt32 读，无符号解读。
+            let userTicks = ticks(UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]))
             // 注意：别用 system / nice 当局部变量名——它们是 C 库函数名（system(3)、nice(3)），
             // 编译器在类型推断失败时会被名字干扰，报出误导性的 String 类型错误。
-            let systemTicks = ticks(info[base + Int(CPU_STATE_SYSTEM)])
-            let niceTicks = ticks(info[base + Int(CPU_STATE_NICE)])
-            let idleTicks = ticks(info[base + Int(CPU_STATE_IDLE)])
+            let systemTicks = ticks(UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]))
+            let niceTicks = ticks(UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)]))
+            let idleTicks = ticks(UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]))
             idle += idleTicks
             total += userTicks + systemTicks + niceTicks + idleTicks
         }
@@ -299,14 +337,16 @@ enum DeviceInfo {
         return 1.0 - Double(idleDelta) / Double(totalDelta)
     }
 
-    /// tick 计数转 UInt64（负值按 0 处理，防溢出）
-    private static func ticks(_ value: integer_t) -> UInt64 {
-        return value > 0 ? UInt64(value) : 0
+    /// tick 计数转 UInt64（V2-C2：入参是无符号 UInt32，超 Int32.max 的 tick
+    /// 不会先变负再被截成 0；直接按位解读，值域完整）。
+    private static func ticks(_ value: UInt32) -> UInt64 {
+        return UInt64(value)
     }
 
     private static func cpuUsageText() -> String {
         if let usage = cpuUsage() {
-            return String(format: "%.1f%%", usage * 100)
+            // V2-H5：用 en_US_POSIX locale，小数点恒为 "."，德/法地区也不会产出 "4,06" 式逗号。
+            return String(format: "%.1f%%", locale: Locale(identifier: "en_US_POSIX"), usage * 100)
         }
         return "未获得数据"
     }
@@ -345,18 +385,19 @@ enum DeviceInfo {
     }
 
     private static func batteryLevelText() -> String {
-        let device = UIDevice.current
-        // 必须先打开电池监控才能读到电量和状态
-        device.isBatteryMonitoringEnabled = true
-        let level = device.batteryLevel
+        // V2-H1：UIDevice 必须在主线程读，走 mainSync。
+        // 电池监控只在 App 启动时设一次（SystemInfoApp.init，主线程），这里不再设置
+        // isBatteryMonitoringEnabled（B 路已统一，删掉本处重复设置，只保留读取）。
+        let level = mainSync { UIDevice.current.batteryLevel }
         if level < 0 { return "未获得数据" }
-        return "\(Int(level * 100))%"
+        // §六疑似·电量四舍五入：0.995 截断会显示 99%，改成四舍五入。
+        return "\(Int((level * 100).rounded()))%"
     }
 
     private static func batteryStateText() -> String {
-        let device = UIDevice.current
-        device.isBatteryMonitoringEnabled = true
-        switch device.batteryState {
+        // V2-H1 + B 路：主线程读 batteryState；isBatteryMonitoringEnabled 不再这里设置。
+        let state = mainSync { UIDevice.current.batteryState }
+        switch state {
         case .charging:
             return "充电中"
         case .full:
@@ -372,11 +413,33 @@ enum DeviceInfo {
 
     // MARK: - 存储
 
+    // V2-H8：三行共用同一份 storageValues() 快照（只调一次 resourceValues），
+    // “已用 + 可用”与“总容量”不再是三次不同时刻的快照，不会对不上。
+    // storageTotalText()/storageUsedText()/storageAvailableText() 保留，供 collectDynamic() 单项刷新用。
     private static func storageSection() -> InfoSection {
+        let values = storageValues()
+        let totalText: String
+        if let total = values.total {
+            totalText = formatGB(bytes: Int64(total))
+        } else {
+            totalText = "未获得数据"
+        }
+        let usedText: String
+        if let total = values.total, let available = values.available, total >= available {
+            usedText = formatGB(bytes: Int64(total - available))
+        } else {
+            usedText = "未获得数据"
+        }
+        let availableText: String
+        if let available = values.available {
+            availableText = formatGB(bytes: Int64(available))
+        } else {
+            availableText = "未获得数据"
+        }
         return InfoSection(title: "存储", items: [
-            InfoItem(label: "总容量", value: storageTotalText()),
-            InfoItem(label: "已用", value: storageUsedText()),
-            InfoItem(label: "可用", value: storageAvailableText())
+            InfoItem(label: "总容量", value: totalText),
+            InfoItem(label: "已用", value: usedText),
+            InfoItem(label: "可用", value: availableText)
         ])
     }
 
@@ -405,8 +468,9 @@ enum DeviceInfo {
     }
 
     /// 字节数换算成 GB（存储按十进制 1 GB = 1,000,000,000 字节），保留一位小数
+    /// V2-H5：en_US_POSIX locale，小数点恒为 "."。
     private static func formatGB(bytes: Int64) -> String {
-        return String(format: "%.1f GB", Double(bytes) / 1_000_000_000.0)
+        return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), Double(bytes) / 1_000_000_000.0)
     }
 
     // MARK: - 内存
@@ -421,8 +485,9 @@ enum DeviceInfo {
     }
 
     /// 字节数换算成 GB（内存按二进制 1 GiB = 1,073,741,824 字节），保留一位小数
+    /// V2-H5：en_US_POSIX locale，小数点恒为 "."。
     private static func formatGiB(bytes: UInt64) -> String {
-        return String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
+        return String(format: "%.1f GB", locale: Locale(identifier: "en_US_POSIX"), Double(bytes) / 1_073_741_824.0)
     }
 
     private static func freeMemoryText() -> String {
@@ -430,7 +495,10 @@ enum DeviceInfo {
         return formatGiB(bytes: free)
     }
 
-    /// 可用内存 = 空闲页 + 非活跃页（host_statistics，公开 API）
+    /// 可用内存 = 空闲页 + 非活跃页 + 推测性读入页（host_statistics，公开 API）。
+    /// V2-H7：口径与 dx2MemoryPressureText 统一成 free + inactive + speculative
+    ///（可回收的推测性页也算可用，与“活动监视器”式口径一致；purgeable 未计入，
+    /// 两处口径一致即可）。35%/15% 压力阈值仍是“估算”，见 MemoryStorage.swift。
     private static func freeMemory() -> UInt64? {
         var info = vm_statistics_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics_data_t>.size / MemoryLayout<integer_t>.size)
@@ -445,7 +513,8 @@ enum DeviceInfo {
         guard pageSize > 0 else { return nil }
         let free = UInt64(info.free_count) * UInt64(pageSize)
         let inactive = UInt64(info.inactive_count) * UInt64(pageSize)
-        return free + inactive
+        let speculative = UInt64(info.speculative_count) * UInt64(pageSize)
+        return free + inactive + speculative
     }
 
     // MARK: - 网络
@@ -521,6 +590,8 @@ enum DeviceInfo {
     /// 当前各接口收发字节总数（getifaddrs 的 ifa_data -> if_data，公开 C API）。
     /// 跳过回环接口 lo0（F4）：本机回环流量（比如 App 内进程间走回环的流量）
     /// 会虚增下行/上行速度。
+    /// V2-F1：getifaddrs 按（接口 × 地址族）返回链表，en0 的 IPv4/IPv6/AF_LINK
+    /// 三条记录指向同一个 if_data；用 Set 按接口名去重，同一接口只加一次。
     private static func networkBytes() -> (rx: UInt64, tx: UInt64)? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
@@ -530,12 +601,14 @@ enum DeviceInfo {
 
         var rx: UInt64 = 0
         var tx: UInt64 = 0
+        var seenInterfaces = Set<String>()
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let interface = current.pointee
             let name = String(cString: interface.ifa_name)
-            // 跳过回环接口 lo0
-            if name != "lo0", let data = interface.ifa_data {
+            // 跳过回环接口 lo0；同一接口只算一次 ifa_data
+            if name != "lo0", !seenInterfaces.contains(name), let data = interface.ifa_data {
+                seenInterfaces.insert(name)
                 let ifData = data.assumingMemoryBound(to: if_data.self).pointee
                 rx += UInt64(ifData.ifi_ibytes)
                 tx += UInt64(ifData.ifi_obytes)
@@ -571,32 +644,39 @@ enum DeviceInfo {
     }
 
     /// 字节/秒换算成 KB/s 或 MB/s，MB/s 保留一位小数
+    /// V2-H5：en_US_POSIX locale，小数点恒为 "."。
     private static func formatSpeed(_ bytesPerSecond: Double) -> String {
         if bytesPerSecond >= 1_000_000 {
-            return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+            return String(format: "%.1f MB/s", locale: Locale(identifier: "en_US_POSIX"), bytesPerSecond / 1_000_000)
         }
-        return String(format: "%.0f KB/s", bytesPerSecond / 1_000)
+        return String(format: "%.0f KB/s", locale: Locale(identifier: "en_US_POSIX"), bytesPerSecond / 1_000)
     }
 
     // MARK: - 屏幕
 
     private static func screenSection() -> InfoSection {
-        let screen = UIScreen.main
-        let bounds = screen.bounds
-        let scale = screen.scale
+        // V2-H1：UIScreen.main 必须在主线程读（collectAll 在后台线程跑），
+        // bounds/scale/nativeBounds 一次性在主线程取好再进后台算。
+        let screenValues = mainSync {
+            let screen = UIScreen.main
+            return (bounds: screen.bounds, scale: screen.scale, nativeBounds: screen.nativeBounds)
+        }
+        let bounds = screenValues.bounds
+        let scale = screenValues.scale
         let widthPt = bounds.width
         let heightPt = bounds.height
         // 物理像素直接读 nativeBounds（真机像素），不用 bounds × scale：
         // 工程原来没有启动屏（UILaunchScreen），App 会跑在兼容模式，
         // bounds 是兼容尺寸，算出来的像素数就不是真机分辨率。
         // nativeBounds 不受兼容模式影响，永远是屏幕真实像素。
-        let native = screen.nativeBounds
+        let native = screenValues.nativeBounds
         let widthPx = Int(native.width)
         let heightPx = Int(native.height)
 
-        let sizeText = String(format: "%.0f × %.0f pt", widthPt, heightPt)
+        // V2-H5：en_US_POSIX locale，小数点恒为 "."。
+        let sizeText = String(format: "%.0f × %.0f pt", locale: Locale(identifier: "en_US_POSIX"), widthPt, heightPt)
         let resolutionText = "\(widthPx) × \(heightPx) px"
-        let scaleText = String(format: "%.1f×", scale)
+        let scaleText = String(format: "%.1f×", locale: Locale(identifier: "en_US_POSIX"), scale)
 
         let machine = machineIdentifier()
         let ppiText: String

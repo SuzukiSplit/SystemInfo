@@ -103,28 +103,30 @@ extension DeviceInfo {
 
     // MARK: - 辅助函数（本文件自带，dx4 前缀）
 
-    /// 屏幕亮度文本，如“75%”。
+    /// 屏幕亮度文本，如“75%”。UIScreen 必须在主线程读（V2-H1）。
     private static func dx4BrightnessText() -> String {
-        let brightness = UIScreen.main.brightness
+        let brightness = mainSync { UIScreen.main.brightness }
         guard brightness >= 0 else { return "未获得数据" }
         return String(format: "%.0f%%", brightness * 100)
     }
 
-    /// 屏幕刷新率文本，如“120 Hz”。
+    /// 屏幕刷新率文本，如“120 Hz”。UIScreen 必须在主线程读（V2-H1）。
     private static func dx4RefreshRateText() -> String {
-        let fps = UIScreen.main.maximumFramesPerSecond
+        let fps = mainSync { UIScreen.main.maximumFramesPerSecond }
         guard fps > 0 else { return "未获得数据" }
         return "\(fps) Hz"
     }
 
-    /// HDR 文本：potentialEDRHeadroom > 1.0 表示支持 HDR（iOS 16 可用）。
+    /// HDR 文本：potentialEDRHeadroom > 1.0 表示支持 HDR（iOS 16 可用）。UIScreen 必须在主线程读（V2-H1）。
     private static func dx4HDRText() -> String {
-        return UIScreen.main.potentialEDRHeadroom > 1.0 ? "支持" : "不支持"
+        let headroom = mainSync { UIScreen.main.potentialEDRHeadroom }
+        return headroom > 1.0 ? "支持" : "不支持"
     }
 
-    /// 色彩空间文本：P3 →“P3 广色域”，sRGB →“sRGB”，其他 →“未获得数据”。
+    /// 色彩空间文本：P3 →“P3 广色域”，sRGB →“sRGB”，其他 →“未获得数据”。UIScreen 必须在主线程读（V2-H1）。
     private static func dx4ColorGamutText() -> String {
-        switch UIScreen.main.traitCollection.displayGamut {
+        let gamut = mainSync { UIScreen.main.traitCollection.displayGamut }
+        switch gamut {
         case .P3:
             return "P3 广色域"
         case .SRGB:
@@ -223,7 +225,9 @@ extension DeviceInfo {
 private final class dx4BluetoothManager {
     static let shared = dx4BluetoothManager()
 
-    private lazy var centralManager = CBCentralManager()
+    // 创建时即建好：static let shared 的初始化本身线程安全，
+    // lazy var 没有同步保护，并发首次访问会建出两个 CBCentralManager（H13）。
+    private let centralManager = CBCentralManager()
 
     private init() {}
 
@@ -257,7 +261,9 @@ private final class dx4BluetoothManager {
 /// 传感器读数缓存：内部持有一个 CMMotionManager 和一个 CMAltimeter，
 /// 第一次被读时才启动；各传感器 0.5 秒间隔，后台队列回调；
 /// 每次回调把最新值写进缓存（NSLock 保护）。
-/// 记“最后读取时间”：超过 5 秒没人读就停掉全部更新（省电），下次再被读时重新启动。
+/// 记“最后读取时间”：实时刷新开着时持续采集，关掉/进后台 5 秒后停，
+/// 下次再被读时重新启动（H12：默认开的 2 秒定时器每 2 秒读一次，
+/// 5 秒闲置停表在前台永远不成立，别再宣称“超过 5 秒没人读就停掉（省电）”）。
 /// 启动前先判断各传感器是否可用，不可用就不启动、对应项保持“未获得数据”。
 /// 注意：读 CoreMotion 必须配 NSMotionUsageDescription（Info.plist 里已有），
 /// 缺了会被 TCC 直接杀进程（2026-11-29 真机已崩过一次）；启动更新会触发

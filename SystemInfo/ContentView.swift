@@ -43,9 +43,15 @@ struct ContentView: View {
                     .padding(.top, 6)
 
                 // 首次加载还没拿到数据时显示加载占位，不是一片空白列表（H7）。
+                // 空态下没有 List，.refreshable 挂不上来，所以给一个重试按钮（H23）：
+                // 首次 collectAll() 卡住时用户能手动触发重刷，不用等或杀进程。
                 if viewModel.sections.isEmpty {
                     Spacer()
                     ProgressView("正在加载系统信息…")
+                    Button("重试") {
+                        Task { await viewModel.refresh() }
+                    }
+                    .padding(.top, 12)
                     Spacer()
                 } else {
                     List {
@@ -64,7 +70,7 @@ struct ContentView: View {
                                 // （容量对照 + 功率流 + 全部电池细节）。
                                 // NavigationLink 在 List 里自带 chevron，不用另画。
                                 if section.title == "电池" {
-                                    NavigationLink(destination: BatteryDetailView()) {
+                                    NavigationLink(destination: BatteryDetailView(liveRefreshEnabled: $viewModel.liveRefreshEnabled)) {
                                         Text("电池详情")
                                     }
                                 }

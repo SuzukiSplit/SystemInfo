@@ -38,19 +38,48 @@ extension DeviceInfo {
     /// 没有 entitlement 会返回 nil → 显示“没有权限”。
     /// 注意：这个权限是 entitlement 能力类的，运行时弹窗给不了（唯一例外），
     /// 只能等工程配了 entitlement 才能拿到。
+    /// 但 nil 不只缺 entitlement 一种原因：Wi-Fi 关了、没连网时也返回 nil，
+    /// 那两种应是“未获得数据”（F5）。NetworkMonitor 是 DeviceInfo.swift 的
+    /// private 类，本文件调不到它的 cachedTypeNow()，所以用等价判断：
+    /// en0（Wi-Fi 接口）有 IPv4 地址说明已连上 Wi-Fi，此时 nil 只能是缺
+    /// entitlement →“没有权限”；en0 没地址说明没连上 →“未获得数据”。
     private static func dx3WiFiSSID() -> String {
         guard let info = CNCopyCurrentNetworkInfo("en0" as CFString) as? [String: Any],
               let ssid = info[kCNNetworkInfoKeySSID as String] as? String,
               !ssid.isEmpty else {
-            return "没有权限"
+            return dx3WiFiInterfaceHasIPv4() ? "没有权限" : "未获得数据"
         }
         return ssid
     }
 
+    /// en0 是否有 IPv4 地址（getifaddrs 遍历，公开 C API）。
+    /// 有地址 = Wi-Fi 已连上；没地址 = 没连网或 Wi-Fi 关了。
+    private static func dx3WiFiInterfaceHasIPv4() -> Bool {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
+            return false
+        }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            let interface = current.pointee
+            let name = String(cString: interface.ifa_name)
+            if name == "en0", let addr = interface.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET) {
+                return true
+            }
+            ptr = interface.ifa_next
+        }
+        return false
+    }
+
     // MARK: - IPv6 地址
 
-    /// 第一个非回环接口的 IPv6 地址（getifaddrs 遍历，公开 C API）。
-    /// 跳过回环接口 lo0；没有 → “未获得数据”。
+    /// 全局单播 IPv6 地址（getifaddrs 遍历，公开 C API）。
+    /// 跳过回环接口 lo0、链路本地地址 fe80::/10、回环地址 ::1；
+    /// 优先取 en0 的全局单播，其次任意接口的全局单播，都没有再回落到
+    /// 第一个候选地址（可能是链路本地/ULA）；仍没有 → “未获得数据”（F4）。
     private static func dx3IPv6Address() -> String {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
@@ -58,6 +87,8 @@ extension DeviceInfo {
         }
         defer { freeifaddrs(ifaddr) }
 
+        // (地址, 是否 en0, 是否全局单播)：全局单播 = 不是链路本地、不是 ULA、不是 ::1。
+        var candidates: [(ip: String, isEn0: Bool, isGlobal: Bool)] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let interface = current.pointee
@@ -75,12 +106,28 @@ extension DeviceInfo {
                 )
                 if result == 0 {
                     let ip = String(cString: hostname)
-                    if !ip.isEmpty {
-                        return ip
+                    if !ip.isEmpty, ip != "::1" {
+                        let lower = ip.lowercased()
+                        // fe80::/10 链路本地：fe80–febf；fd00::/8 是 ULA，不算全局。
+                        let isLinkLocal = lower.hasPrefix("fe8") || lower.hasPrefix("fe9")
+                            || lower.hasPrefix("fea") || lower.hasPrefix("feb")
+                        let isULA = lower.hasPrefix("fd")
+                        candidates.append((ip: ip, isEn0: name == "en0",
+                                           isGlobal: !isLinkLocal && !isULA))
                     }
                 }
             }
             ptr = interface.ifa_next
+        }
+        // 优先 en0 的全局单播，其次任意全局单播，最后回落到第一个候选。
+        if let en0Global = candidates.first(where: { $0.isEn0 && $0.isGlobal }) {
+            return en0Global.ip
+        }
+        if let anyGlobal = candidates.first(where: { $0.isGlobal }) {
+            return anyGlobal.ip
+        }
+        if let first = candidates.first {
+            return first.ip
         }
         return "未获得数据"
     }
@@ -117,12 +164,13 @@ extension DeviceInfo {
 
     /// en0 接口的 MAC 地址（getifaddrs 遍历找 AF_LINK 地址，公开 C API）。
     /// 从 sockaddr_dl 的 sdl_data + sdl_nlen 处取 6 字节，拼成 XX:XX:XX:XX:XX:XX。
-    /// iOS 7 起系统会返回占位值 02:00:00:00:00:00，读到占位值或读不到都显示“没有权限”，
-    /// 不要把占位值当成真地址显示（真地址是系统按隐私策略扣下的，不是没有这项能力）。
+    /// iOS 7 起系统会返回占位值 02:00:00:00:00:00，读到占位值才显示“没有权限”
+    ///（真地址是系统按隐私策略扣下的）；读不到（getifaddrs 失败、长度不对、
+    /// 越界、找不到 en0）是没拿到数据，显示“未获得数据”（H10）。
     private static func dx3MACAddress() -> String {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else {
-            return "没有权限"
+            return "未获得数据"
         }
         defer { freeifaddrs(ifaddr) }
 
@@ -135,7 +183,7 @@ extension DeviceInfo {
                 var sdl = addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
                 // sdl_data 只有 12 字节，sdl_nlen 偏移 + 6 字节不能越界；地址长度应为 6
                 guard sdl.sdl_alen == 6, Int(sdl.sdl_nlen) + 6 <= 12 else {
-                    return "没有权限"
+                    return "未获得数据"
                 }
                 // sdl_data 在 Swift 里是 12 个 CChar 的元组，不能直接下标，
                 // 须先 withMemoryRebound 成 UInt8 数组再按 sdl_nlen 偏移取。
@@ -152,14 +200,14 @@ extension DeviceInfo {
             }
             ptr = interface.ifa_next
         }
-        return "没有权限"
+        return "未获得数据"
     }
 
     // MARK: - 运营商
 
     /// 运营商（CTTelephonyNetworkInfo().serviceSubscriberCellularProviders，CoreTelephony）。
     /// 这个 API 在 iOS 16 已废弃但仍可调用；双卡时把各卡运营商都列出来（去重、用“、”连接），
-    /// 不只取字典里顺序不保证的第一个（F5）。
+    /// 不只取字典里顺序不保证的第一个（F5）。按 key 排序后再拼，双卡顺序固定（H9）。
     /// 取不到或为空 → “未获得数据”。
     private static func dx3CarrierName() -> String {
         let info = CTTelephonyNetworkInfo()
@@ -167,7 +215,8 @@ extension DeviceInfo {
             return "未获得数据"
         }
         var names: [String] = []
-        for carrier in providers.values {
+        for key in providers.keys.sorted() {
+            guard let carrier = providers[key] else { continue }
             if let name = carrier.carrierName, !name.isEmpty, !names.contains(name) {
                 names.append(name)
             }

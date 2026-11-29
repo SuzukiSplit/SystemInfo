@@ -19,6 +19,7 @@ private struct dx5InstalledApp {
     let bundleID: String    // 去重键
     let bundleURL: URL?     // 拿不到为 nil（大小记“未获得数据”，App 仍列出）
     let size: Int64?        // bundle 目录累加字节数，算不出为 nil
+    let sizeIsApproximate: Bool // true = 大小是超限/溢出时的部分和，显示时加“约”（H14）
 }
 
 /// objc_getClass 的 C 函数签名（经 dlsym 取得）
@@ -55,27 +56,38 @@ extension DeviceInfo {
         return target.perform(selector)
     }
 
+    /// MobileCoreServices 框架句柄，只解析一次（H15）：原先每次刷新都 dlopen
+    /// 且永不 dlclose，引用计数只增不减；static let 初始化是惰性的且线程安全。
+    /// 先试私有框架路径，打不开再试公开框架路径（同名框架也可能在那里）。
+    private static let dx5MobileCoreServicesHandle: UnsafeMutableRawPointer? = {
+        for path in [
+            "/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices",
+            "/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices"
+        ] {
+            if let handle = path.withCString({ dlopen($0, RTLD_NOW) }) {
+                return handle
+            }
+        }
+        return nil
+    }()
+
+    /// objc_getClass 函数指针，只解析一次（H15），初始化线程安全。
+    /// 在 libobjc 里，RTLD_DEFAULT 能找到；RTLD_DEFAULT 是 C 宏 ((void *) -2)，
+    /// Swift 导不进来（"structure not supported"），用等价的裸指针代替：
+    /// bitPattern -2 就是 RTLD_DEFAULT 的值。句柄永不 dlclose，
+    /// dlsym 到的类指针在库常驻的前提下一直有效。
+    private static let dx5ObjcGetClassPointer: dx5ObjcGetClassFunction? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_getClass") else { return nil }
+        return unsafeBitCast(sym, to: dx5ObjcGetClassFunction.self)
+    }()
+
     /// 经 dlopen + dlsym(objc_getClass) 拿 LSApplicationWorkspace，
     /// 调 defaultWorkspace 再调 allApplications（不行再试 allInstalledApplications）。
     /// 沙盒 App 大概率拿不到（类拿不到 / 返回 nil / 空数组），此时返回 nil，走下一条路。
     /// 任何一步失败都返回 nil，不抛异常、不崩溃。
     private static func dx5AppsFromLSApplicationWorkspace() -> [dx5InstalledApp]? {
-        // 先试私有框架路径，打不开再试公开框架路径（同名框架也可能在那里）。
-        var handle: UnsafeMutableRawPointer?
-        for path in [
-            "/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices",
-            "/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices"
-        ] {
-            handle = path.withCString { dlopen($0, RTLD_NOW) }
-            if handle != nil { break }
-        }
-        guard handle != nil else { return nil }
-
-        // dlsym 取 objc_getClass（在 libobjc 里，RTLD_DEFAULT 能找到）。
-        // RTLD_DEFAULT 是 C 宏 ((void *) -2)，Swift 导不进来（"structure not supported"），
-        // 用等价的裸指针代替：bitPattern -2 就是 RTLD_DEFAULT 的值。
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "objc_getClass") else { return nil }
-        let objcGetClass = unsafeBitCast(sym, to: dx5ObjcGetClassFunction.self)
+        guard dx5MobileCoreServicesHandle != nil else { return nil }
+        guard let objcGetClass = dx5ObjcGetClassPointer else { return nil }
         guard let workspaceClass = "LSApplicationWorkspace".withCString({ objcGetClass($0) }) as? NSObject.Type else {
             return nil
         }
@@ -111,12 +123,13 @@ extension DeviceInfo {
             if bundleURL == nil {
                 bundleURL = dx5SafePerform(proxy, NSSelectorFromString("applicationBundleURL"))?.takeUnretainedValue() as? URL
             }
-            let size = bundleURL.flatMap { dx5AppSize(at: $0) }
+            let sizeInfo = bundleURL.map { dx5AppSize(at: $0) }
             apps.append(dx5InstalledApp(
                 name: (name?.isEmpty == false) ? name : nil,
                 bundleID: bundleID,
                 bundleURL: bundleURL,
-                size: size
+                size: sizeInfo?.size,
+                sizeIsApproximate: sizeInfo?.approximate ?? false
             ))
         }
         return apps.isEmpty ? nil : apps
@@ -185,22 +198,26 @@ extension DeviceInfo {
         if name?.isEmpty == true {
             name = nil
         }
+        let sizeInfo = dx5AppSize(at: appURL)
         return dx5InstalledApp(
             name: name,
             bundleID: bundleID,
             bundleURL: appURL,
-            size: dx5AppSize(at: appURL)
+            size: sizeInfo.size,
+            sizeIsApproximate: sizeInfo.approximate
         )
     }
 
     // MARK: - App 大小
 
     /// 用 FileManager 枚举 bundle 目录，累加文件大小。
-    /// 枚举失败（目录打不开 / 中途出错）返回 nil，该 App 大小记“未获得数据”，不拖垮整个列表。
+    /// 枚举失败（目录打不开 / 中途出错）返回 size nil，该 App 大小记“未获得数据”，不拖垮整个列表。
     /// 跳过符号链接指向的外部路径（不跟随、不计大小、不下钻），防循环。
     /// 单个 App 最多枚举 10,000 个文件（H4）：越狱环境下几百个 App × 每个几千文件
-    /// 全量枚举会拖几秒到几十秒；超限按算不出来处理（大小记“未获得数据”，排序时排最后）。
-    private static func dx5AppSize(at bundleURL: URL) -> Int64? {
+    /// 全量枚举会拖几秒到几十秒；目录不计入上限（只计文件，H14），
+    /// 超限不再返回 nil，改用已累加的部分和并标注 approximate（显示时加“约”），
+    /// 排序时不再按 -1 把大 App 踢出前 20（H14）。
+    private static func dx5AppSize(at bundleURL: URL) -> (size: Int64?, approximate: Bool) {
         let fm = FileManager.default
         var failed = false
         guard let enumerator = fm.enumerator(
@@ -212,15 +229,11 @@ extension DeviceInfo {
                 return false
             }
         ) else {
-            return nil
+            return (nil, false)
         }
         var total: Int64 = 0
         var fileCount = 0
         while let url = enumerator.nextObject() as? URL {
-            fileCount += 1
-            if fileCount > 10_000 {
-                return nil
-            }
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey, .isDirectoryKey]) else {
                 continue
             }
@@ -231,16 +244,24 @@ extension DeviceInfo {
                 }
                 continue
             }
+            // 目录本身不计大小、也不计入 10,000 上限（H14）。
+            if values.isDirectory == true {
+                continue
+            }
+            fileCount += 1
+            if fileCount > 10_000 {
+                return (total, true)
+            }
             if let fileSize = values.fileSize {
-                // 溢出保护：加不上就按算不出来处理。
+                // 溢出保护：加不上就按已累加的部分和处理（标注“约”），不返回 nil。
                 let size = Int64(fileSize)
                 if size > 0, total > Int64.max - size {
-                    return nil
+                    return (total, true)
                 }
                 total += size
             }
         }
-        return failed ? nil : total
+        return failed ? (nil, false) : (total, false)
     }
 
     // MARK: - 列表处理：去重、排序、截断、成组
@@ -255,28 +276,36 @@ extension DeviceInfo {
             unique.append(app)
         }
         // 排序：大小从大到小；大小未知（nil）按 -1 算，排最后。
+        // H14：超限的 App 现在是部分和（非 nil），不再被按 -1 踢出前 20。
         let sorted = unique.sorted { ($0.size ?? -1) > ($1.size ?? -1) }
         let top = Array(sorted.prefix(20))
 
         var items: [InfoItem] = [InfoItem(label: "共安装", value: "\(unique.count) 个 App")]
         for app in top {
             // label 是“App 名（Bundle ID）”，App 名拿不到就用 Bundle ID 代替。
+            // 大小是部分和时显示加“约”（H14），如“约 2.3 GB”。
             let displayName = app.name ?? app.bundleID
             items.append(InfoItem(
                 label: "\(displayName)（\(app.bundleID)）",
-                value: dx5FormatAppSize(app.size)
+                value: dx5FormatAppSize(app.size, approximate: app.sizeIsApproximate)
             ))
         }
         return InfoSection(title: "已安装 App", items: items)
     }
 
-    /// 大小格式化：≥1 GB 显示“X.X GB”，否则“X.X MB”，一位小数；算不出显示“未获得数据”。
+    /// 大小格式化：≥1 GB 显示“X.X GB”，≥1 MB 显示“X.X MB”（一位小数），
+    /// <1 MB 显示整数 KB（H17，如“50 KB”）；算不出显示“未获得数据”。
+    /// 大小是部分和时前面加“约”（H14，如“约 2.3 GB”）。
     /// 换算用十进制（1 GB = 1,000,000,000 字节，1 MB = 1,000,000 字节），与本工程存储分组一致。
-    private static func dx5FormatAppSize(_ bytes: Int64?) -> String {
+    private static func dx5FormatAppSize(_ bytes: Int64?, approximate: Bool = false) -> String {
         guard let bytes else { return "未获得数据" }
+        let prefix = approximate ? "约 " : ""
         if bytes >= 1_000_000_000 {
-            return String(format: "%.1f GB", Double(bytes) / 1_000_000_000.0)
+            return prefix + String(format: "%.1f GB", Double(bytes) / 1_000_000_000.0)
         }
-        return String(format: "%.1f MB", Double(bytes) / 1_000_000.0)
+        if bytes >= 1_000_000 {
+            return prefix + String(format: "%.1f MB", Double(bytes) / 1_000_000.0)
+        }
+        return prefix + "\(bytes / 1_000) KB"
     }
 }
