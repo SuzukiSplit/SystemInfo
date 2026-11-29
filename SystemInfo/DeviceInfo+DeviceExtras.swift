@@ -5,7 +5,7 @@ import Darwin
 // MARK: - DeviceInfo 扩展：设备补充项 / 电池补充项 / 系统分组
 //
 // 只提供三个公开入口（extension DeviceInfo），其余辅助一律加 dx1 前缀、
-// 定义在本文件内，不碰 DeviceInfo.swift / MobileGestalt.swift 的任何内容。
+// 定义在本文件内，不碰 DeviceInfo.swift 的任何内容。
 // 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、但能用 →“未获得数据”；
 // “不可用”只留给真正没有这项能力/接口的情况。绝不崩溃、绝不编假数据。
 // 只用 iOS 16 能用的 API，不用 iOS 17+ 的 API。

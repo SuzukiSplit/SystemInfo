@@ -53,15 +53,4 @@ extension View {
             self
         }
     }
-
-    /// 底栏收起行为：iOS 26+ 往下滚收起底栏、往回滚展开；
-    /// iOS 16–25 没有这个接口，底栏保持常驻，不做任何改动。
-    @ViewBuilder
-    func tabBarMinimizeBehaviorIfAvailable() -> some View {
-        if #available(iOS 26, *) {
-            self.tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
-    }
 }

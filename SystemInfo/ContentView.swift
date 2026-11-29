@@ -1,56 +1,13 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 主界面（两个标签页）
+// MARK: - 主界面（单屏：系统信息列表）
 //
-// iOS 18+ 用新的 Tab(...) 写法，才能拿到 iOS 26 完整的悬浮玻璃底栏；
-// iOS 16–17 走老式的 .tabItem，底栏是系统默认样式（不悬浮、不是玻璃）。
-// 底栏收起行为 .tabBarMinimizeBehavior(.onScrollDown) 只在 iOS 26+ 生效，
-// iPhone 上往下滚就收起、往回滚就展开。
+// 原先有两个标签页（“信息”/“配置”），“配置”是 MobileGestalt 页面
+// （做法参考 Erosion-CN）；2026-11-29 Suzuki 决定把 Erosion-CN 的功能
+// 全删掉，于是 TabView 整个拿掉，回到单屏——只有系统信息列表。
 
 struct ContentView: View {
-    @ViewBuilder
-    var body: some View {
-        if #available(iOS 18, *) {
-            modernTabView
-        } else {
-            legacyTabView
-        }
-    }
-
-    /// iOS 18+：新 Tab 写法。iOS 26 上底栏自动是悬浮玻璃胶囊，
-    /// 不用手写悬浮逻辑；往下滚收起、往回滚展开。
-    @available(iOS 18, *)
-    private var modernTabView: some View {
-        TabView {
-            Tab("信息", systemImage: "info.circle") {
-                InfoTabView()
-            }
-            Tab("配置", systemImage: "gearshape.2") {
-                NavigationStack {
-                    MobileGestaltView()
-                }
-            }
-        }
-        .tabBarMinimizeBehaviorIfAvailable()
-    }
-
-    /// iOS 16–17：老式 .tabItem，系统默认底栏（不悬浮、不是玻璃）。
-    private var legacyTabView: some View {
-        TabView {
-            InfoTabView()
-                .tabItem { Label("信息", systemImage: "info.circle") }
-            NavigationStack {
-                MobileGestaltView()
-            }
-            .tabItem { Label("配置", systemImage: "gearshape.2") }
-        }
-    }
-}
-
-// MARK: - “信息”标签页（原来的系统信息主列表）
-
-struct InfoTabView: View {
     @StateObject private var viewModel = SystemInfoViewModel()
     @State private var showShareSheet = false
     @Environment(\.scenePhase) private var scenePhase
@@ -103,23 +60,20 @@ struct InfoTabView: View {
                                             .multilineTextAlignment(.trailing)
                                     }
                                 }
+                                // 电池组末尾入口：点进独立电池详情页
+                                // （容量对照 + 功率流 + 全部电池细节）。
+                                // NavigationLink 在 List 里自带 chevron，不用另画。
+                                if section.title == "电池" {
+                                    NavigationLink(destination: BatteryDetailView()) {
+                                        Text("电池详情")
+                                    }
+                                }
                             }
                         }
                     }
                     .listStyle(.insetGrouped)
                     .refreshable {
                         await viewModel.refresh()
-                    }
-                    // 底栏是悬浮玻璃胶囊，会盖住列表最下面几行；
-                    // 底部留出空间，让最后一行能滚到胶囊上面来。
-                    // 只在 iOS 26+ 加（H17）：iOS 16–17 是非悬浮标准底栏，
-                    // List 本身已按安全区避开底栏，再加就是纯死空白。
-                    // 高度 100pt：悬浮底栏约 64pt + 底部安全区（17 Pro Max 上 34pt）≈ 98pt，
-                    // 多留 2pt 余量，最后一行不会被盖住一点。
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if #available(iOS 26, *) {
-                            Color.clear.frame(height: 100)
-                        }
                     }
                 }
             }
@@ -139,15 +93,9 @@ struct InfoTabView: View {
             .task {
                 await viewModel.refresh()
             }
-            // H2：切到“配置”页或 App 进后台时暂停 2 秒定时器。
+            // H2：App 进后台时暂停 2 秒定时器。
             // 原先定时器伴随 App 整个生命周期，传感器 5 秒闲置停表永远不成立，
             // CoreMotion 只要 App 开着就一直在采（费电、持续采运动数据）。
-            .onAppear {
-                viewModel.isInfoTabVisible = true
-            }
-            .onDisappear {
-                viewModel.isInfoTabVisible = false
-            }
             .onChange(of: scenePhase) { phase in
                 viewModel.isAppActive = (phase == .active)
             }
@@ -171,8 +119,6 @@ final class SystemInfoViewModel: ObservableObject {
     @Published var sections: [InfoSection] = []
     /// 实时刷新开关，默认开；关掉就只手动下拉刷新
     @Published var liveRefreshEnabled = true
-    /// “信息”页是否可见（切到“配置”页时为 false，定时器暂停，H2）
-    var isInfoTabVisible = true
     /// App 是否在前台活跃（进后台时为 false，定时器暂停，H2）
     var isAppActive = true
     private var liveRefreshTask: Task<Void, Never>?
@@ -182,13 +128,13 @@ final class SystemInfoViewModel: ObservableObject {
         // 做法参考 tobecrazy/Arithmetic 的 SystemInfoManager
         // （1 秒 Timer + 静态只读一次、动态定时刷），这里改成 2 秒，
         // 并用开关控制，关掉时不刷、只手动下拉刷新。
-        // 切到“配置”页或 App 进后台时也暂停（H2）：不暂停的话传感器
+        // App 进后台时也暂停（H2）：不暂停的话传感器
         // 5 秒闲置停表永远不成立，CoreMotion 一直在采。
         liveRefreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self else { return }
-                if self.liveRefreshEnabled && self.isInfoTabVisible && self.isAppActive {
+                if self.liveRefreshEnabled && self.isAppActive {
                     await self.refreshDynamic()
                 }
             }

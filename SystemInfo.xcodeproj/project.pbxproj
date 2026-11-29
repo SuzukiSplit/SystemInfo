@@ -10,14 +10,13 @@
 		500000000000000000000001 /* SystemInfoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000002 /* SystemInfoApp.swift */; };
 		500000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000003 /* ContentView.swift */; };
 		500000000000000000000003 /* DeviceInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000004 /* DeviceInfo.swift */; };
-		500000000000000000000005 /* MobileGestalt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000007 /* MobileGestalt.swift */; };
-		500000000000000000000006 /* MobileGestaltView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000008 /* MobileGestaltView.swift */; };
 		500000000000000000000007 /* DeviceInfo+DeviceExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000009 /* DeviceInfo+DeviceExtras.swift */; };
 		500000000000000000000008 /* DeviceInfo+MemoryStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000A /* DeviceInfo+MemoryStorage.swift */; };
 		500000000000000000000009 /* DeviceInfo+NetworkExtras.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000B /* DeviceInfo+NetworkExtras.swift */; };
 		50000000000000000000000A /* DeviceInfo+SensorsMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000C /* DeviceInfo+SensorsMedia.swift */; };
 		50000000000000000000000B /* DeviceInfo+InstalledApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000D /* DeviceInfo+InstalledApps.swift */; };
 		50000000000000000000000C /* GlassStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000E /* GlassStyle.swift */; };
+		50000000000000000000000D /* BatteryDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40000000000000000000000F /* BatteryDetailView.swift */; };
 		500000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 400000000000000000000005 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -28,14 +27,13 @@
 		400000000000000000000004 /* DeviceInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceInfo.swift; sourceTree = "<group>"; };
 		400000000000000000000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		400000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		400000000000000000000007 /* MobileGestalt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileGestalt.swift; sourceTree = "<group>"; };
-		400000000000000000000008 /* MobileGestaltView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileGestaltView.swift; sourceTree = "<group>"; };
 		400000000000000000000009 /* DeviceInfo+DeviceExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceInfo+DeviceExtras.swift"; sourceTree = "<group>"; };
 		40000000000000000000000A /* DeviceInfo+MemoryStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceInfo+MemoryStorage.swift"; sourceTree = "<group>"; };
 		40000000000000000000000B /* DeviceInfo+NetworkExtras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceInfo+NetworkExtras.swift"; sourceTree = "<group>"; };
 		40000000000000000000000C /* DeviceInfo+SensorsMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceInfo+SensorsMedia.swift"; sourceTree = "<group>"; };
 		40000000000000000000000D /* DeviceInfo+InstalledApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DeviceInfo+InstalledApps.swift"; sourceTree = "<group>"; };
 		40000000000000000000000E /* GlassStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassStyle.swift; sourceTree = "<group>"; };
+		40000000000000000000000F /* BatteryDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryDetailView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -71,14 +69,13 @@
 				400000000000000000000002 /* SystemInfoApp.swift */,
 				400000000000000000000003 /* ContentView.swift */,
 				400000000000000000000004 /* DeviceInfo.swift */,
-				400000000000000000000007 /* MobileGestalt.swift */,
-				400000000000000000000008 /* MobileGestaltView.swift */,
 				400000000000000000000009 /* DeviceInfo+DeviceExtras.swift */,
 				40000000000000000000000A /* DeviceInfo+MemoryStorage.swift */,
 				40000000000000000000000B /* DeviceInfo+NetworkExtras.swift */,
 				40000000000000000000000C /* DeviceInfo+SensorsMedia.swift */,
 				40000000000000000000000D /* DeviceInfo+InstalledApps.swift */,
 				40000000000000000000000E /* GlassStyle.swift */,
+				40000000000000000000000F /* BatteryDetailView.swift */,
 				400000000000000000000005 /* Assets.xcassets */,
 				400000000000000000000006 /* Info.plist */,
 			);
@@ -158,14 +155,13 @@
 				500000000000000000000001 /* SystemInfoApp.swift in Sources */,
 				500000000000000000000002 /* ContentView.swift in Sources */,
 				500000000000000000000003 /* DeviceInfo.swift in Sources */,
-				500000000000000000000005 /* MobileGestalt.swift in Sources */,
-				500000000000000000000006 /* MobileGestaltView.swift in Sources */,
 				500000000000000000000007 /* DeviceInfo+DeviceExtras.swift in Sources */,
 				500000000000000000000008 /* DeviceInfo+MemoryStorage.swift in Sources */,
 				500000000000000000000009 /* DeviceInfo+NetworkExtras.swift in Sources */,
 				50000000000000000000000A /* DeviceInfo+SensorsMedia.swift in Sources */,
 				50000000000000000000000B /* DeviceInfo+InstalledApps.swift in Sources */,
 				50000000000000000000000C /* GlassStyle.swift in Sources */,
+				50000000000000000000000D /* BatteryDetailView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -298,7 +294,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.4;
+				CURRENT_PROJECT_VERSION = 1.5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SystemInfo/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -306,7 +302,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.suzuki.systeminfo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
@@ -321,7 +317,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1.4;
+				CURRENT_PROJECT_VERSION = 1.5;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SystemInfo/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -329,7 +325,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4;
+				MARKETING_VERSION = 1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.suzuki.systeminfo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
