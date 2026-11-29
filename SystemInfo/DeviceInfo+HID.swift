@@ -217,7 +217,7 @@ private final class dx6HIDClient {
     }
 
     deinit {
-        for service in services { CFRelease(service.ref) }
+        for service in services { Unmanaged.passUnretained(service.ref).release() }
     }
 
     /// 读一次完整快照（调用方是 DeviceInfo.dx6HIDSnapshot，带 2 秒缓存）。
@@ -227,7 +227,7 @@ private final class dx6HIDClient {
         lock.lock()
         defer { lock.unlock() }
         rescanIfNeeded()
-        let readings = mergingCopies(read())
+        let readings = Self.mergingCopies(read())
         return buildSnapshot(readings: readings)
     }
 
@@ -241,7 +241,7 @@ private final class dx6HIDClient {
     }
 
     private func rescan() {
-        for service in services { CFRelease(service.ref) }
+        for service in services { Unmanaged.passUnretained(service.ref).release() }
         var found: [Service] = []
         found += discover(matching: ["PrimaryUsagePage": Self.powerUsagePage],
                           eventType: Self.powerEventType)
@@ -255,9 +255,10 @@ private final class dx6HIDClient {
         setMatching(client, matching as CFDictionary)
         let refs = copyServices(client)?.takeRetainedValue() as? [CFTypeRef] ?? []
         return refs.map { ref in
-            // 服务引用自己 CFRetain 一份：CopyServices 返回的数组释放后，
-            // 里面的服务引用不能跟着失效；rescan / deinit 时再 CFRelease。
-            CFRetain(ref)
+            // 服务引用自己 retain 一份（Unmanaged.passRetained，Swift 里不能直接调
+            // CFRetain）：CopyServices 返回的数组释放后，里面的服务引用不能跟着
+            // 失效；rescan / deinit 时再 release（等价于 CFRelease）。
+            _ = Unmanaged.passRetained(ref)
             func number(_ key: String) -> Int {
                 (copyProperty(ref, key as CFString)?.takeRetainedValue() as? NSNumber)?.intValue ?? 0
             }
