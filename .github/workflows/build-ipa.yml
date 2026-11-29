@@ -20,7 +20,7 @@ jobs:
       - name: Build unsigned .app
         run: |
           xcodebuild -project SystemInfo.xcodeproj \
-            -target SystemInfo \
+            -scheme SystemInfo \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
