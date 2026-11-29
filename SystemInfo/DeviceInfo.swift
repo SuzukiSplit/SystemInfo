@@ -115,8 +115,8 @@ enum DeviceInfo {
         return DispatchQueue.main.sync(execute: work)
     }
 
-    /// 只收集动态值（定时刷新用，不碰静态值），共 31 个
-    /// （10 基础 + 8 电池 + 5 内存 + 8 传感器/媒体，V2-F6：原注释 29 漏数了新加的电压/电流 2 项）
+    /// 只收集动态值（定时刷新用，不碰静态值），共 34 个
+    /// （10 基础 + 11 电池，含 HID 的充电器输入功率/电压/电流 3 项 + 5 内存 + 8 传感器/媒体）
     static func collectDynamic() -> [DynamicValue] {
         return [
             DynamicValue(section: "设备", label: "CPU 占用", value: cpuUsageText()),
@@ -132,8 +132,8 @@ enum DeviceInfo {
         ] + extraBatteryDynamicValues() + extraMemoryDynamicValues() + sensorsMediaDynamicValues()
     }
 
-    /// 只收集电池组动态值（供电池详情页用，V2-H3）：
-    /// 电量 + 充电状态 + extraBatteryDynamicValues() 的 8 项，共 10 项。
+    /// 只收集电池组动态值（供电源标签用，V2-H3）：
+    /// 电量 + 充电状态 + extraBatteryDynamicValues() 的 11 项，共 13 项。
     /// 不跑 CPU / 内存 / 网络 / 传感器采集，所以不碰 previousCPULoad /
     /// previousNetBytes 基线（V2-H2 的互偷根源之一）。不改 collectDynamic() 的行为。
     static func collectBatteryDynamic() -> [DynamicValue] {

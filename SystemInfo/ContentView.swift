@@ -1,61 +1,97 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 主界面（单屏：系统信息列表）
+// MARK: - 主界面（MiniWatts 式 5 标签）
 //
-// 原先有两个标签页（“信息”/“配置”），“配置”是 MobileGestalt 页面
-// （做法参考 Erosion-CN）；2026-11-29 Suzuki 决定把 Erosion-CN 的功能
-// 全删掉，于是 TabView 整个拿掉，回到单屏——只有系统信息列表。
+// 原先是单屏系统信息列表；2026-11-29 换成 MiniWatts 的 5 标签布局：
+// 电源（就是原来的电池详情页，9 段全在里面，不再另设详情页入口）、
+// 温度、充电器、设备（原来 12 组里的 11 组，电池组除外，电池在电源标签）、
+// 历史。
+// Erosion-CN 配置页已删，这次的新 TabView 是 5 个 MiniWatts 标签，
+// 不是原来那个“信息/配置”两标签。
+// 每个标签有自己的 NavigationStack（大标题）；分享按钮在每个标签的
+// 工具栏里（ShareButton，各标签共用）；实时刷新开关在电源标签顶部。
+// iOS 16 用老式 .tabItem；iOS 26+ 编译后底栏自动是悬浮玻璃胶囊外观
+//（MiniWatts 同款，不用自己画）。
 
 struct ContentView: View {
     @StateObject private var viewModel = SystemInfoViewModel()
-    @State private var showShareSheet = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        NavigationStack {
-            // 多个玻璃元素放进同一个容器，iOS 26+ 渲染、融合一致；
-            // iOS 16–25 容器原样返回内容，列表外观不变。
-            GlassEffectContainerIfAvailable {
-            VStack(spacing: 0) {
-                // 实时刷新开关：单独的玻璃卡片，放在列表上方。
-                // 不能把玻璃直接加在 List 行上：List 行的内边距和分隔线
-                // 会跟玻璃背景错开，iOS 27 上开关和文字对不齐、分隔线
-                // 透过玻璃划过文字（截图里“实时刷新”那道横线就是它）。
-                HStack {
-                    Text("实时刷新")
-                    Spacer()
-                    Toggle("", isOn: $viewModel.liveRefreshEnabled)
-                        .labelsHidden()
-                        .accessibilityLabel("实时刷新")
+        TabView {
+            NavigationStack {
+                BatteryDetailView(liveRefreshEnabled: $viewModel.liveRefreshEnabled)
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    ShareButton(viewModel: viewModel)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .applyGlassCard()
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+            }
+            .tabItem {
+                Label("电源", systemImage: "bolt.fill")
+            }
+            NavigationStack {
+                ThermalTabView(liveRefreshEnabled: $viewModel.liveRefreshEnabled, shareViewModel: viewModel)
+            }
+            .tabItem {
+                Label("温度", systemImage: "thermometer.medium")
+            }
+            NavigationStack {
+                AdapterTabView(liveRefreshEnabled: $viewModel.liveRefreshEnabled, shareViewModel: viewModel)
+            }
+            .tabItem {
+                Label("充电器", systemImage: "powerplug.fill")
+            }
+            DevicesTabView(viewModel: viewModel)
+                .tabItem {
+                    Label("设备", systemImage: "square.stack.3d.up.fill")
+                }
+            HistoryTabView(shareViewModel: viewModel)
+                .tabItem {
+                    Label("历史", systemImage: "chart.xyaxis.line")
+                }
+        }
+        .task {
+            await viewModel.refresh()
+        }
+        // H2：App 进后台时暂停 2 秒定时器。
+        // 原先定时器伴随 App 整个生命周期，传感器 5 秒闲置停表永远不成立，
+        // CoreMotion 只要 App 开着就一直在采（费电、持续采运动数据）。
+        .onChange(of: scenePhase) { phase in
+            viewModel.isAppActive = (phase == .active)
+        }
+    }
+}
 
-                Text("打开后每 2 秒自动更新 CPU、电池、内存等动态信息")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 6)
+// MARK: - 设备标签（原来主列表的 12 组，电池组除外）
+//
+// 分组和顺序与原来一模一样（设备、存储、内存、网络、屏幕、传感器、
+// CPU、系统、音频、蓝牙、已安装 App），只是电池组不在这里——
+// 电池在电源标签。分组本身不动，只是不渲染“电池”那一组。
 
+struct DevicesTabView: View {
+    @ObservedObject var viewModel: SystemInfoViewModel
+
+    var body: some View {
+        NavigationStack {
+            Group {
                 // 首次加载还没拿到数据时显示加载占位，不是一片空白列表（H7）。
                 // 空态下没有 List，.refreshable 挂不上来，所以给一个重试按钮（H23）：
                 // 首次 collectAll() 卡住时用户能手动触发重刷，不用等或杀进程。
                 if viewModel.sections.isEmpty {
-                    Spacer()
-                    ProgressView("正在加载系统信息…")
-                    Button("重试") {
-                        Task { await viewModel.refresh() }
+                    VStack {
+                        Spacer()
+                        ProgressView("正在加载系统信息…")
+                        Button("重试") {
+                            Task { await viewModel.refresh() }
+                        }
+                        .padding(.top, 12)
+                        Spacer()
                     }
-                    .padding(.top, 12)
-                    Spacer()
                 } else {
                     List {
-                        ForEach(viewModel.sections) { section in
+                        ForEach(viewModel.sections.filter { $0.title != "电池" }) { section in
                             Section(header: Text(section.title)) {
                                 ForEach(section.items) { item in
                                     HStack {
@@ -64,14 +100,6 @@ struct ContentView: View {
                                         Text(item.value)
                                             .foregroundColor(.secondary)
                                             .multilineTextAlignment(.trailing)
-                                    }
-                                }
-                                // 电池组末尾入口：点进独立电池详情页
-                                // （容量对照 + 功率流 + 全部电池细节）。
-                                // NavigationLink 在 List 里自带 chevron，不用另画。
-                                if section.title == "电池" {
-                                    NavigationLink(destination: BatteryDetailView(liveRefreshEnabled: $viewModel.liveRefreshEnabled)) {
-                                        Text("电池详情")
                                     }
                                 }
                             }
@@ -83,34 +111,37 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("系统信息")
+            .navigationTitle("设备")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: shareAll) {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .accessibilityLabel("复制并分享")
-                    .applyGlassButtonStyle()
+                    ShareButton(viewModel: viewModel)
                 }
             }
-            .sheet(isPresented: $showShareSheet) {
-                ActivityView(activityItems: [viewModel.shareText])
-            }
-            .task {
-                await viewModel.refresh()
-            }
-            // H2：App 进后台时暂停 2 秒定时器。
-            // 原先定时器伴随 App 整个生命周期，传感器 5 秒闲置停表永远不成立，
-            // CoreMotion 只要 App 开着就一直在采（费电、持续采运动数据）。
-            .onChange(of: scenePhase) { phase in
-                viewModel.isAppActive = (phase == .active)
-            }
-            } // GlassEffectContainerIfAvailable
+        }
+    }
+}
+
+// MARK: - 一键复制/分享按钮（5 个标签共用）
+
+/// 点一下：先把全部信息复制到剪贴板，再弹出系统分享框。
+/// 复制的文本取当前 sections，实时刷新开着时就是最新值。
+/// 每个标签各放一个实例（sheet 状态各管各的，不共用）。
+struct ShareButton: View {
+    @ObservedObject var viewModel: SystemInfoViewModel
+    @State private var showShareSheet = false
+
+    var body: some View {
+        Button(action: shareAll) {
+            Image(systemName: "square.and.arrow.up")
+        }
+        .accessibilityLabel("复制并分享")
+        .applyGlassButtonStyle()
+        .sheet(isPresented: $showShareSheet) {
+            ActivityView(activityItems: [viewModel.shareText])
         }
     }
 
-    /// 一键复制/分享：先把全部信息复制到剪贴板，再弹出系统分享框
-    /// 复制的文本取当前 sections，实时刷新开着时就是最新值
     private func shareAll() {
         let text = viewModel.shareText
         UIPasteboard.general.string = text

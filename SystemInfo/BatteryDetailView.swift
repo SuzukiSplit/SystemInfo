@@ -1,7 +1,7 @@
 import SwiftUI
 import Charts
 
-// MARK: - 电池详情页（MiniWatts 风格重做，1–9 段）
+// MARK: - 电源标签（MiniWatts 风格，1–9 段 + HID 输入功率）
 //
 // 版式参考开源项目 MiniWatts（Apache 2.0，见 MINIWATTS_UI_RESEARCH.md）：
 // ScrollView + 一列 Panel 卡片 + Backdrop 背景（渐变 + 网格 + 顶部光晕）；
@@ -10,7 +10,8 @@ import Charts
 // iOS 16 兼容性重写，没有整文件复制。
 // 数据：全部复用 DeviceInfo.collectBatteryDynamic() 的电池项（2 秒刷新，
 // 只读电池组，不跑全量 collectDynamic()，不碰 CPU/网速基线）；
-// 不接新数据源、不直接调 IOKit、不改数据层。
+// 充电器输入功率/电压/电流走 DeviceInfo+HID.swift 的 HID PMU 传感器
+//（VQ0u × IQ0u），快照带 2 秒缓存，与 collectBatteryDynamic 同一窗口。
 // 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、
 // 但能用 →“未获得数据”；“不可用”只留给真正没有这项能力/接口的情况。
 // 拿不到的项显示 —（脚注写原因），绝不编假数据。
@@ -21,10 +22,15 @@ import Charts
 // 已知：详情页打开时主列表定时器还在跑（它只刷主列表自己的全量，
 // 详情页不再碰 CPU/网速基线，两边互不干扰，不用去停它）；
 // 电压/电流由数据层 extraBatteryDynamicValues() 提供（同一趟
-// dx1SmartBatteryProperties() 里取 Voltage / InstantAmperage），主列表不显示
-// 这两项（ContentView 的 refreshDynamic 只更新已有的 label，不新增行）。
+// dx1SmartBatteryProperties() 里取 Voltage / InstantAmperage），主列表
+// 电池组里也有这两行（V2-F2 方案 A：静态项与动态项 label 一字不差）。
+// 充电器输入功率/电压/电流同理，也在主列表电池组里（设备标签可见）。
 // 本次充电会话存在 App 级单例 BatteryChargeSession 里，页面关闭不清零，
-// App 退出才清零（V2-F14）。
+// App 退出才清零（V2-F14）。功率采样同时镜像到 App 级单例
+// BatteryHistoryStore 里，供历史标签读曲线和已结束的会话；采样只在
+// 电源标签跑起来后才有（它是默认首选标签，启动即跑）。
+// 本文件里的 MW* 组件、dxBattery* 解析函数、dxFormat* 格式化函数是
+// internal：温度/充电器/历史三个标签复用它们，不再各写一套。
 
 struct BatteryDetailView: View {
     @StateObject private var viewModel: BatteryDetailViewModel
@@ -48,6 +54,7 @@ struct BatteryDetailView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 14) {
+                        liveRefreshCard
                         heroPanel
                         batteryPanel
                         powerPathPanel
@@ -72,14 +79,42 @@ struct BatteryDetailView: View {
                 .background(MWBackdrop(glowColor: viewModel.glowColor))
             }
         }
-        .navigationTitle("电池详情")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("电源")
+        .navigationBarTitleDisplayMode(.large)
         .task {
             await viewModel.refresh()
         }
         // H2：App 进后台时暂停 2 秒定时器（同主列表）。
         .onChange(of: scenePhase) { phase in
             viewModel.isAppActive = (phase == .active)
+        }
+    }
+
+    // MARK: - 实时刷新开关（从主列表移过来，放电源标签顶部）
+
+    /// 玻璃卡片 + 开关：关掉就停刷（详情页定时器受它门控，V2-H11）。
+    /// liveRefreshEnabled 是主列表传进来的 Binding（ContentView 的
+    /// SystemInfoViewModel 所有），这里直接用它当 Toggle 的绑定。
+    private var liveRefreshCard: some View {
+        GlassEffectContainerIfAvailable {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("实时刷新")
+                    Spacer()
+                    Toggle("", isOn: viewModel.liveRefreshEnabled)
+                        .labelsHidden()
+                        .accessibilityLabel("实时刷新")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .applyGlassCard()
+                Text("打开后每 2 秒自动更新电池动态信息")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 6)
+            }
         }
     }
 
@@ -145,6 +180,19 @@ struct BatteryDetailView: View {
                                    text: String(format: "%.1f °C", temp),
                                    tint: mwTempColor(temp))
                         }
+                        // HID 输入功率（充电中才有）：实测值，不是估算。
+                        if let inputWatts = viewModel.hidInputWatts, viewModel.isCharging {
+                            MWPill(icon: "powerplug.fill",
+                                   text: "输入 \(dxFormatPowerValue(inputWatts)) W",
+                                   tint: MWColor.accent)
+                        }
+                        // 输入被判定为不完整（入电池功率比输入读数大得离谱）：
+                        // 数字不可信，不显示功率，只挂一句原因。
+                        if viewModel.hidSnapshot.partialInputWatts != nil, viewModel.isCharging {
+                            MWPill(icon: "exclamationmark.triangle.fill",
+                                   text: "输入可能不完整",
+                                   tint: MWColor.loss)
+                        }
                     }
                 }
             }
@@ -203,8 +251,12 @@ struct BatteryDetailView: View {
             }
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
-                    MWMetric(caption: "充电器输入", value: "—", unit: nil, color: .secondary, size: 22,
-                             footnote: "未获得数据")
+                    MWMetric(caption: "充电器输入",
+                             value: viewModel.hidInputValue,
+                             unit: viewModel.hidInputValue == "—" ? nil : "W",
+                             color: viewModel.hidInputValue == "—" ? .secondary : MWColor.accent,
+                             size: 22,
+                             footnote: viewModel.hidInputFootnote)
                     MWMetric(caption: "入电池",
                              value: viewModel.chargeInValue,
                              unit: viewModel.chargeInValue == "—" ? nil : "W",
@@ -219,12 +271,16 @@ struct BatteryDetailView: View {
                              color: viewModel.dischargeValue == "—" ? .secondary : MWColor.loss,
                              size: 22,
                              footnote: viewModel.dischargeFootnote)
-                    MWMetric(caption: "效率", value: "—", unit: nil, color: .secondary, size: 22,
-                             footnote: "需输入功率")
+                    MWMetric(caption: "效率",
+                             value: viewModel.efficiencyValue,
+                             unit: viewModel.efficiencyValue == "—" ? nil : "%",
+                             color: viewModel.efficiencyValue == "—" ? .secondary : .primary,
+                             size: 22,
+                             footnote: viewModel.efficiencyFootnote)
                 }
             }
-            // 分流条：充电时只画入电池一段（输入未知，无法拆分损耗）；
-            // 放电时整条琥珀（全部功率供系统使用）。
+            // 分流条：输入功率可信时按“入电池 / 输入”真分流；输入未知时
+            // 充电只画入电池一段、放电整条琥珀（老逻辑不变）。
             MWPowerFlowBar(mode: viewModel.flowBarMode)
         }
     }
@@ -302,46 +358,14 @@ struct BatteryDetailView: View {
 
     private var thermalPanel: some View {
         MWPanel(title: "温度状态", icon: "thermometer.medium") {
-            HStack(spacing: 12) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 26))
-                    .foregroundColor(viewModel.thermalColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(viewModel.thermalTitle)
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
-                        .foregroundColor(viewModel.thermalColor)
-                    Text(viewModel.thermalNote)
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
-            }
-            // 6pt 严重度条（绿→黄→橙→红渐变）+ 四个 9pt 标签。
-            VStack(spacing: 6) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.secondary.opacity(0.15)).frame(height: 6)
-                        Capsule()
-                            .fill(LinearGradient(colors: [MWColor.battery, MWColor.tempYellow, MWColor.tempOrange, MWColor.danger], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: geo.size.width * viewModel.thermalSeverity, height: 6)
-                    }
-                }
-                .frame(height: 6)
-                HStack {
-                    ForEach(["正常", "偏热", "过热", "严重过热"], id: \.self) { label in
-                        Text(label)
-                            .font(.system(size: 9))
-                            .foregroundColor(label == viewModel.thermalTitle ? viewModel.thermalColor : .secondary)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            // 只有一个电池温度传感器，只保留这一列，不凑三列摆两个 —。
-            MWMetric(caption: "电池温度",
-                     value: viewModel.temperatureCelsius.map { String(format: "%.1f", $0) } ?? "—",
-                     unit: "°C",
-                     color: viewModel.temperatureCelsius.map(mwTempColor) ?? .secondary,
-                     size: 20,
-                     footnote: viewModel.temperatureCelsius == nil ? "未获得数据" : nil)
+            MWThermalStatePanel(
+                title: viewModel.thermalTitle,
+                color: viewModel.thermalColor,
+                note: viewModel.thermalNote,
+                severity: viewModel.thermalSeverity,
+                activeLabel: viewModel.thermalTitle,
+                temperatureCelsius: viewModel.temperatureCelsius,
+                tempFootnote: viewModel.temperatureCelsius == nil ? "未获得数据" : nil)
         }
     }
 
@@ -388,31 +412,10 @@ struct BatteryDetailView: View {
     private var chartPanel: some View {
         MWPanel(title: "近 3 分钟", icon: "waveform.path.ecg",
                 trailing: "\(viewModel.powerSamples.count) 个采样") {
-            if viewModel.powerSamples.count >= 2 {
-                Chart(viewModel.powerSamples) { sample in
-                    AreaMark(x: .value("时间", sample.date), y: .value("功率", sample.watts))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(LinearGradient(colors: [viewModel.chartColor.opacity(0.45), viewModel.chartColor.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("时间", sample.date), y: .value("功率", sample.watts))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(viewModel.chartColor)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
-                }
-                .chartXAxis(.hidden)
-                .chartYScale(domain: viewModel.chartYDomain)
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3))
-                }
-                .frame(height: 130)
-                HStack(spacing: 6) {
-                    Capsule().fill(viewModel.chartColor).frame(width: 16, height: 2)
-                    Text("功率").font(.system(size: 9)).foregroundColor(.secondary)
-                    Spacer()
-                    Text(viewModel.chartDirectionText).font(.system(size: 9)).foregroundColor(.secondary)
-                }
-            } else {
-                MWEmptyNote(icon: "waveform.path.ecg", text: "再等几秒开始画曲线")
-            }
+            MWPowerChartView(samples: viewModel.powerSamples,
+                             color: viewModel.chartColor,
+                             directionText: viewModel.chartDirectionText,
+                             yDomain: viewModel.chartYDomain)
         }
     }
 
@@ -448,6 +451,11 @@ final class BatteryChargeSession: ObservableObject {
     @Published var hasSession = false
     /// 功率是否至少拿到过一次采样（一直拿不到时充入/峰值格显示“—”，V2-H21）。
     @Published var hasPowerSample = false
+    /// 会话开始/结束时的电量（0...1，供历史标签显示“65% → 82%”）。
+    @Published var sessionStartLevel: Double?
+    @Published var sessionEndLevel: Double?
+    /// 会话开始时读到的充电器名（拔掉时可能已读不到，开始时先记下来）。
+    @Published var sessionChargerName: String?
 
     private var lastNoteDate: Date?
 
@@ -479,7 +487,51 @@ final class BatteryChargeSession: ObservableObject {
         sessionEnd = nil
         hasSession = false
         hasPowerSample = false
+        sessionStartLevel = nil
+        sessionEndLevel = nil
+        sessionChargerName = nil
         lastNoteDate = nil
+    }
+}
+
+// MARK: - 充电历史（App 级共享单例，供历史标签读）
+
+/// 一次已结束的充电会话（只记本次 App 运行内的，没有持久化，关 App 清零）。
+struct PastChargeSession: Identifiable {
+    let id = UUID()
+    let start: Date
+    let end: Date
+    let deliveredWh: Double
+    let storedMah: Double
+    let peakWatts: Double
+    let hasPowerSample: Bool
+    let chargerName: String?
+    let levelStart: Double?
+    let levelEnd: Double?
+
+    var durationSeconds: Double { max(0, end.timeIntervalSince(start)) }
+}
+
+/// 功率采样镜像 + 已结束会话：电源标签每 2 秒往里写，历史标签只读。
+/// 不做持久化：App 退出就清零（关 App 前的会话不留档，别造假数据）。
+@MainActor
+final class BatteryHistoryStore: ObservableObject {
+    static let shared = BatteryHistoryStore()
+
+    /// 近 3 分钟功率采样镜像（最近 90 次，充电为正、放电为负）。
+    @Published var powerSamples: [PowerSample] = []
+    /// 已结束的充电会话（最新的在最前面）。
+    @Published var pastSessions: [PastChargeSession] = []
+
+    private init() {}
+
+    func appendPowerSample(_ sample: PowerSample) {
+        powerSamples.append(sample)
+        if powerSamples.count > 90 { powerSamples.removeFirst(powerSamples.count - 90) }
+    }
+
+    func appendSession(_ session: PastChargeSession) {
+        pastSessions.insert(session, at: 0)
     }
 }
 
@@ -499,7 +551,7 @@ final class BatteryDetailViewModel: ObservableObject {
     /// 电量采样（预测用）：(时间, 电量 0...1)，保留最近 10 分钟、最多 300 个（V2-F11）。
     @Published var levelSamples: [(date: Date, level: Double)] = []
     /// 功率采样（曲线用）：最近 90 次（2 秒 × 90 = 3 分钟），充电为正、放电为负。
-    @Published fileprivate var powerSamples: [PowerSample] = []
+    @Published var powerSamples: [PowerSample] = []
     /// 系统热状态 + 低电量模式（公开 API，随 2 秒刷新一起读）。
     @Published var thermalState: ProcessInfo.ThermalState = .nominal
     @Published var isLowPowerMode = false
@@ -553,20 +605,38 @@ final class BatteryDetailViewModel: ObservableObject {
         }
         // 功率采样：最近 90 次，充电为正、放电为负；方向未知时不记
         //（充电状态读不到不等于放电，别把未知记成负值，V2-H20）。
+        // 同时镜像到 BatteryHistoryStore，供历史标签读曲线（只镜像，不另采样）。
         if let watts = powerWatts, chargeDirection != .unknown {
             let signed = chargeDirection == .charging ? watts : -watts
-            powerSamples.append(PowerSample(date: now, watts: signed))
+            let sample = PowerSample(date: now, watts: signed)
+            powerSamples.append(sample)
+            BatteryHistoryStore.shared.appendPowerSample(sample)
             if powerSamples.count > 90 { powerSamples.removeFirst(powerSamples.count - 90) }
         }
         // 充电会话切换：开始充电清零累计，拔掉记结束时间（累计保留到下次插上，
         // 会话状态在单例里，页面关闭不清零，V2-F14）。
+        // 拔掉时把这次会话追加到历史记录里（本次 App 运行内，关 App 清零）。
         if isCharging && !wasCharging {
             session.reset()
             session.sessionStart = now
             session.sessionEnd = nil
+            session.sessionStartLevel = levelFraction
+            session.sessionEndLevel = nil
+            session.sessionChargerName = DeviceInfo.dx6HIDSnapshot().adapter?.name
             session.hasSession = true
         } else if !isCharging && wasCharging {
             session.sessionEnd = now
+            session.sessionEndLevel = levelFraction
+            if let start = session.sessionStart {
+                BatteryHistoryStore.shared.appendSession(PastChargeSession(
+                    start: start, end: now,
+                    deliveredWh: session.sessionWh, storedMah: session.sessionMah,
+                    peakWatts: session.sessionPeakWatts,
+                    hasPowerSample: session.hasPowerSample,
+                    chargerName: session.sessionChargerName,
+                    levelStart: session.sessionStartLevel,
+                    levelEnd: session.sessionEndLevel))
+            }
         }
         wasCharging = isCharging
         // 本次充电积分：单例里按实际两次 note 间隔算（V2-F13 同步累计充入 mAh）。
@@ -693,10 +763,47 @@ final class BatteryDetailViewModel: ObservableObject {
         case .unknown: return "未获得数据"
         }
     }
-    /// 分流条模式：充电 → 只画入电池一段；放电 → 整条琥珀；
+    // MARK: - HID 输入功率（DeviceInfo+HID.swift，2 秒缓存快照）
+
+    /// 本次 HID 快照（2 秒缓存内重复读不产生新 I/O）。
+    var hidSnapshot: HIDPowerSnapshot { DeviceInfo.dx6HIDSnapshot() }
+    /// 可信的充电器输入功率（W）：输入被判定不完整、或无线充电时为 nil。
+    var hidInputWatts: Double? { hidSnapshot.inputWatts }
+    /// 功率流面板“充电器输入”格的值。
+    var hidInputValue: String {
+        switch chargeDirection {
+        case .charging: return hidInputWatts.map(dxFormatPowerValue) ?? "—"
+        case .discharging, .unknown: return "—"
+        }
+    }
+    /// 功率流面板“充电器输入”格的脚注：无线、输入不完整、未获得数据分开写。
+    var hidInputFootnote: String? {
+        switch chargeDirection {
+        case .charging:
+            if hidSnapshot.isWireless { return "无线充电无输入电流" }
+            if hidSnapshot.partialInputWatts != nil { return "输入可能不完整" }
+            return hidInputWatts == nil ? "未获得数据" : nil
+        case .discharging: return "放电中"
+        case .unknown: return "未获得数据"
+        }
+    }
+    /// 效率 = 入电池功率 / 输入功率（两者都可信、充电中时才有）。
+    var efficiencyValue: String {
+        guard let input = hidInputWatts, input > 0, let cell = powerWatts, isCharging else { return "—" }
+        return String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), min(cell / input, 1) * 100)
+    }
+    var efficiencyFootnote: String? {
+        if efficiencyValue != "—" { return nil }
+        return chargeDirection == .discharging ? "放电中" : "需输入功率"
+    }
+    /// 分流条模式：输入功率可信时按“入电池 / 输入”真分流；输入未知时
+    /// 充电只画入电池一段、放电整条琥珀（老逻辑不变）；
     /// 无功率或方向未知 → 只有底轨（V2-H20）。
     fileprivate var flowBarMode: MWPowerFlowBarMode {
         guard powerWatts != nil, chargeDirection != .unknown else { return .none }
+        if isCharging, let input = hidInputWatts, let cell = powerWatts, input > 0 {
+            return .split(fraction: min(cell / input, 1))
+        }
         return isCharging ? .charging : .discharging
     }
 
@@ -736,7 +843,7 @@ final class BatteryDetailViewModel: ObservableObject {
         }
         guard denominator > 0 else { return nil }
         let slope = numerator / denominator
-        guard slope != 0 else { return nil }
+        guard slope != 0, abs(slope) >= 1e-9 else { return nil }
         return slope
     }
     /// 充满预测面板只在充电中、电量 <100% 时显示。
@@ -756,66 +863,42 @@ final class BatteryDetailViewModel: ObservableObject {
     var minutesTo80: Double? {
         guard let slope = levelSlopePerSecond, slope > 0,
               let current = levelFraction, current < 0.8 else { return nil }
-        return (0.8 - current) / slope / 60.0
+        let m = (0.8 - current) / slope / 60.0
+        guard m.isFinite, m > 0, m < 100_000 else { return nil }
+        return m
     }
     /// 到 100% 还需分钟数（在上升时才有）：分段算——80% 以前用实测斜率，
     /// 80% 以后斜率 ×0.5（减速系数，V2-F12），脚注写“约略”。
     var minutesTo100: Double? {
         guard let slope = levelSlopePerSecond, slope > 0,
               let current = levelFraction, current < 1.0 else { return nil }
+        let m: Double
         if current < 0.8 {
             let to80 = (0.8 - current) / slope
             let after80 = 0.2 / (slope * 0.5)
-            return (to80 + after80) / 60.0
+            m = (to80 + after80) / 60.0
+        } else {
+            m = (1.0 - current) / (slope * 0.5) / 60.0
         }
-        return (1.0 - current) / (slope * 0.5) / 60.0
+        guard m.isFinite, m > 0, m < 100_000 else { return nil }
+        return m
     }
     /// 用完还需分钟数（放电中、电量在下降时才有）。
     var minutesToEmpty: Double? {
         guard let slope = levelSlopePerSecond, slope < 0,
               let current = levelFraction, current > 0 else { return nil }
-        return current / (-slope) / 60.0
+        let m = current / (-slope) / 60.0
+        guard m.isFinite, m > 0, m < 100_000 else { return nil }
+        return m
     }
 
     // MARK: - 系统热状态（ProcessInfo.thermalState，公开 API）
 
-    var thermalTitle: String {
-        switch thermalState {
-        case .nominal: return "正常"
-        case .fair: return "偏热"
-        case .serious: return "过热"
-        case .critical: return "严重过热"
-        @unknown default: return "未知"
-        }
-    }
-    var thermalColor: Color {
-        switch thermalState {
-        case .nominal: return MWColor.battery
-        case .fair: return MWColor.tempYellow
-        case .serious: return MWColor.tempOrange
-        case .critical: return MWColor.danger
-        @unknown default: return .secondary
-        }
-    }
-    var thermalNote: String {
-        switch thermalState {
-        case .nominal: return "系统运行正常"
-        case .fair: return "性能可能轻微受限"
-        case .serious: return "性能可能降低"
-        case .critical: return "性能已受限，注意散热"
-        @unknown default: return "未知状态"
-        }
-    }
+    var thermalTitle: String { mwThermalTitle(thermalState) }
+    var thermalColor: Color { mwThermalColor(thermalState) }
+    var thermalNote: String { mwThermalNote(thermalState) }
     /// 严重度 0...1（正常 0.1、偏热 0.35、过热 0.65、严重过热 0.9）。
-    var thermalSeverity: Double {
-        switch thermalState {
-        case .nominal: return 0.1
-        case .fair: return 0.35
-        case .serious: return 0.65
-        case .critical: return 0.9
-        @unknown default: return 0
-        }
-    }
+    var thermalSeverity: Double { mwThermalSeverity(thermalState) }
 
     // MARK: - 本次充电 / 近 3 分钟曲线（会话状态在单例里，只读，V2-F14）
 
@@ -877,7 +960,7 @@ final class BatteryDetailViewModel: ObservableObject {
 
 // MARK: - 功率采样（曲线用，充电为正、放电为负）
 
-private struct PowerSample: Identifiable {
+struct PowerSample: Identifiable {
     let id = UUID()
     let date: Date
     let watts: Double
@@ -887,7 +970,7 @@ private struct PowerSample: Identifiable {
 
 // MARK: 配色（MiniWatts Theme.swift 的 hex，浅/深两套，系统自动切换）
 
-private enum MWColor {
+enum MWColor {
     static let canvasTop = Color(mwLight: 0xF7F9FC, dark: 0x0C1018)
     static let canvas = Color(mwLight: 0xEEF1F6, dark: 0x06070A)
     static let card = Color(mwLight: 0xFFFFFF, dark: 0x14171F)
@@ -896,12 +979,13 @@ private enum MWColor {
     static let battery = Color(mwLight: 0x0E9B57, dark: 0x3FE08C)
     static let loss = Color(mwLight: 0xB86A00, dark: 0xFFB443)
     static let danger = Color(mwLight: 0xC5342B, dark: 0xFF6058)
+    static let wireless = Color(mwLight: 0x6B4EE6, dark: 0xB49BFF)
     static let tempBlue = Color(mwLight: 0x2C7BE5, dark: 0x4DA3FF)
     static let tempYellow = Color(mwLight: 0xB08900, dark: 0xF2D14B)
     static let tempOrange = Color(mwLight: 0xB86A00, dark: 0xFFA340)
 }
 
-private extension Color {
+extension Color {
     /// 浅/深两套 hex 的动态色（UIColor 闭包，iOS 13+ 都支持）。
     init(mwLight light: UInt32, dark: UInt32) {
         self.init(UIColor { traits in
@@ -917,7 +1001,7 @@ private extension Color {
 }
 
 /// 温度五档着色：<28 蓝、<34 绿、<39 黄、<44 橙、≥44 红。
-private func mwTempColor(_ celsius: Double) -> Color {
+func mwTempColor(_ celsius: Double) -> Color {
     switch celsius {
     case ..<28: return MWColor.tempBlue
     case ..<34: return MWColor.battery
@@ -927,9 +1011,150 @@ private func mwTempColor(_ celsius: Double) -> Color {
     }
 }
 
+// MARK: 系统热状态（ProcessInfo.thermalState，公开 API）——电源/温度两标签共用
+
+func mwThermalTitle(_ state: ProcessInfo.ThermalState) -> String {
+    switch state {
+    case .nominal: return "正常"
+    case .fair: return "偏热"
+    case .serious: return "过热"
+    case .critical: return "严重过热"
+    @unknown default: return "未知"
+    }
+}
+
+func mwThermalColor(_ state: ProcessInfo.ThermalState) -> Color {
+    switch state {
+    case .nominal: return MWColor.battery
+    case .fair: return MWColor.tempYellow
+    case .serious: return MWColor.tempOrange
+    case .critical: return MWColor.danger
+    @unknown default: return .secondary
+    }
+}
+
+func mwThermalNote(_ state: ProcessInfo.ThermalState) -> String {
+    switch state {
+    case .nominal: return "系统运行正常"
+    case .fair: return "性能可能轻微受限"
+    case .serious: return "性能可能降低"
+    case .critical: return "性能已受限，注意散热"
+    @unknown default: return "未知状态"
+    }
+}
+
+func mwThermalSeverity(_ state: ProcessInfo.ThermalState) -> Double {
+    switch state {
+    case .nominal: return 0.1
+    case .fair: return 0.35
+    case .serious: return 0.65
+    case .critical: return 0.9
+    @unknown default: return 0
+    }
+}
+
+/// 系统热状态面板内容（26pt 图标 + 24pt 大字状态 + 严重度条 + 电池温度一列）。
+/// 电源标签的温度面板和温度标签的系统热状态面板共用这一份。
+/// 注意：只有一个电池温度值时只保留这一列，不凑三列摆两个 —。
+struct MWThermalStatePanel: View {
+    let title: String
+    let color: Color
+    let note: String
+    let severity: Double
+    /// 四个 9pt 标签里当前高亮的那一个（与 title 同值）。
+    let activeLabel: String
+    let temperatureCelsius: Double?
+    let tempFootnote: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 26))
+                    .foregroundColor(color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 24, weight: .semibold, design: .rounded))
+                        .foregroundColor(color)
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                }
+            }
+            // 6pt 严重度条（绿→黄→橙→红渐变）+ 四个 9pt 标签。
+            VStack(spacing: 6) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.15)).frame(height: 6)
+                        Capsule()
+                            .fill(LinearGradient(colors: [MWColor.battery, MWColor.tempYellow, MWColor.tempOrange, MWColor.danger], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: geo.size.width * severity, height: 6)
+                    }
+                }
+                .frame(height: 6)
+                HStack {
+                    ForEach(["正常", "偏热", "过热", "严重过热"], id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 9))
+                            .foregroundColor(label == activeLabel ? color : .secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            MWMetric(caption: "电池温度",
+                     value: temperatureCelsius.map { String(format: "%.1f", $0) } ?? "—",
+                     unit: "°C",
+                     color: temperatureCelsius.map(mwTempColor) ?? .secondary,
+                     size: 20,
+                     footnote: tempFootnote)
+        }
+    }
+}
+
+/// 近 3 分钟功率曲线（Swift Charts，iOS 16+）：面积 + 实线，高 130。
+/// 电源标签和历史标签共用这一份；采样少于 2 个时显示 EmptyNote。
+struct MWPowerChartView: View {
+    let samples: [PowerSample]
+    let color: Color
+    let directionText: String
+    let yDomain: ClosedRange<Double>
+
+    var body: some View {
+        Group {
+            if samples.count >= 2 {
+                VStack(spacing: 6) {
+                    Chart(samples) { sample in
+                        AreaMark(x: .value("时间", sample.date), y: .value("功率", sample.watts))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(LinearGradient(colors: [color.opacity(0.45), color.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                        LineMark(x: .value("时间", sample.date), y: .value("功率", sample.watts))
+                            .interpolationMethod(.monotone)
+                            .foregroundStyle(color)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYScale(domain: yDomain)
+                    .chartYAxis {
+                        AxisMarks(position: .trailing, values: .automatic(desiredCount: 3))
+                    }
+                    .frame(height: 130)
+                    HStack(spacing: 6) {
+                        Capsule().fill(color).frame(width: 16, height: 2)
+                        Text("功率").font(.system(size: 9)).foregroundColor(.secondary)
+                        Spacer()
+                        Text(directionText).font(.system(size: 9)).foregroundColor(.secondary)
+                    }
+                }
+            } else {
+                MWEmptyNote(icon: "waveform.path.ecg", text: "再等几秒开始画曲线")
+            }
+        }
+    }
+}
+
 // MARK: Backdrop 背景（渐变 + 28pt 网格 + 顶部径向光晕）
 
-private struct MWBackdrop: View {
+struct MWBackdrop: View {
     let glowColor: Color
 
     var body: some View {
@@ -969,7 +1194,7 @@ private struct MWBackdrop: View {
 
 // MARK: Panel 卡片（圆角 18pt、内边距 16pt、1pt 描边、无阴影）
 
-private struct MWPanel<Content: View>: View {
+struct MWPanel<Content: View>: View {
     let title: String?
     let icon: String?
     let trailing: String?
@@ -1014,7 +1239,7 @@ private struct MWPanel<Content: View>: View {
 
 /// Panel 的卡片底：玻璃只在 Hero 用（iOS 26+ 真玻璃，低版本系统灰背景回落）；
 /// 其余面板是纯色卡片 + 1pt 描边，没有阴影。
-private struct MWCardBackground: ViewModifier {
+struct MWCardBackground: ViewModifier {
     let useGlass: Bool
 
     func body(content: Content) -> some View {
@@ -1030,7 +1255,7 @@ private struct MWCardBackground: ViewModifier {
 
 // MARK: Metric（小标题 + 大字数字 + 单位 + 可选脚注）
 
-private struct MWMetric: View {
+struct MWMetric: View {
     let caption: String
     let value: String
     let unit: String?
@@ -1071,7 +1296,7 @@ private struct MWMetric: View {
 
 // MARK: Pill 状态胶囊（11pt 半粗体 + 图标，tint 14% 底、28% 描边）
 
-private struct MWPill: View {
+struct MWPill: View {
     let icon: String?
     let text: String
     let tint: Color
@@ -1098,7 +1323,7 @@ private struct MWPill: View {
 // MARK: FlowRow（Pill 自动换行，iOS 16+ 的 Layout 协议，V2-H18）
 
 /// 一行放不下就换行（MiniWatts 的 FlowRow 写法）；小屏/大字体下 Pill 不溢出。
-private struct MWFlowRow: Layout {
+struct MWFlowRow: Layout {
     var spacing: CGFloat = 6
     var lineSpacing: CGFloat = 6
 
@@ -1142,7 +1367,7 @@ private struct MWFlowRow: Layout {
 
 // MARK: BarRow（标题 + 副标题 + 右端数字 + 5pt 条）
 
-private struct MWBarRow: View {
+struct MWBarRow: View {
     let title: String
     let subtitle: String?
     let value: String
@@ -1184,7 +1409,7 @@ private struct MWBarRow: View {
 
 // MARK: DetailRow（标签 13pt 灰左、值等宽 12pt 右）
 
-private struct MWDetailRow: View {
+struct MWDetailRow: View {
     let label: String
     let value: String
 
@@ -1204,7 +1429,7 @@ private struct MWDetailRow: View {
 
 // MARK: EmptyNote（没数据时说什么，不留空白）
 
-private struct MWEmptyNote: View {
+struct MWEmptyNote: View {
     let icon: String
     let text: String
 
@@ -1223,7 +1448,7 @@ private struct MWEmptyNote: View {
 
 // MARK: PowerRing 刻度（57 根，280°，从 130° 起；大刻度每 7 根）
 
-private struct MWPowerRingTicks: View {
+struct MWPowerRingTicks: View {
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -1247,13 +1472,15 @@ private struct MWPowerRingTicks: View {
 
 // MARK: PowerFlowBar 分流条（8pt 高）
 
-private enum MWPowerFlowBarMode {
+enum MWPowerFlowBarMode {
     case charging
     case discharging
     case none
+    /// 真分流：fraction = 入电池功率 / 输入功率（0...1），绿段进电池、琥珀段是系统负载与损耗。
+    case split(fraction: Double)
 }
 
-private struct MWPowerFlowBar: View {
+struct MWPowerFlowBar: View {
     let mode: MWPowerFlowBarMode
 
     var body: some View {
@@ -1266,6 +1493,12 @@ private struct MWPowerFlowBar: View {
                         Capsule().fill(MWColor.battery).frame(width: geo.size.width, height: 8)
                     case .discharging:
                         Capsule().fill(MWColor.loss).frame(width: geo.size.width, height: 8)
+                    case .split(let fraction):
+                        let clamped = min(max(fraction, 0), 1)
+                        HStack(spacing: 2) {
+                            Capsule().fill(MWColor.battery).frame(width: max(0, (geo.size.width - 2) * clamped), height: 8)
+                            Capsule().fill(MWColor.loss).frame(width: max(0, (geo.size.width - 2) * (1 - clamped)), height: 8)
+                        }
                     case .none:
                         EmptyView()
                     }
@@ -1284,6 +1517,8 @@ private struct MWPowerFlowBar: View {
             return "输入未知、负载未拆分"
         case .discharging:
             return "放电功率全部供系统使用"
+        case .split(let fraction):
+            return "约 \(Int((min(max(fraction, 0), 1) * 100).rounded()))% 进电池、其余为系统负载与损耗"
         case .none:
             return "未获得数据"
         }
@@ -1298,7 +1533,7 @@ private struct MWPowerFlowBar: View {
 
 /// 先去首尾空白，再按顺序剥掉命中的单位后缀（后缀本身可带前导空格），
 /// 剥完再去一次空白；没命中任何后缀返回 nil。
-private func dxBatteryStripUnit(_ text: String?, _ units: [String]) -> String? {
+func dxBatteryStripUnit(_ text: String?, _ units: [String]) -> String? {
     guard var s = text?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
     for unit in units {
         if s.hasSuffix(unit) {
@@ -1310,19 +1545,19 @@ private func dxBatteryStripUnit(_ text: String?, _ units: [String]) -> String? {
 }
 
 /// 剥后缀后的数字串转 Double：逗号小数点先归一成点。
-private func dxBatteryParseDouble(_ text: String?, units: [String]) -> Double? {
+func dxBatteryParseDouble(_ text: String?, units: [String]) -> Double? {
     guard let s = dxBatteryStripUnit(text, units) else { return nil }
     return Double(s.replacingOccurrences(of: ",", with: "."))
 }
 
 /// "95%" / "95 %" → 0.95
-private func dxBatteryParsePercent(_ text: String?) -> Double? {
+func dxBatteryParsePercent(_ text: String?) -> Double? {
     guard let n = dxBatteryParseDouble(text, units: ["%"]) else { return nil }
     return n / 100.0
 }
 
 /// "3200 mAh" → 3200
-private func dxBatteryParseMah(_ text: String?) -> Int? {
+func dxBatteryParseMah(_ text: String?) -> Int? {
     guard let s = dxBatteryStripUnit(text, [" mAh", "mAh"]) else { return nil }
     let normalized = s.replacingOccurrences(of: ",", with: ".")
     if let n = Int(normalized) { return n }
@@ -1331,41 +1566,44 @@ private func dxBatteryParseMah(_ text: String?) -> Int? {
 }
 
 /// "5.2 W" → 5.2
-private func dxBatteryParseWatts(_ text: String?) -> Double? {
+func dxBatteryParseWatts(_ text: String?) -> Double? {
     dxBatteryParseDouble(text, units: [" W", "W"])
 }
 
 /// "28.5°C" / "28.5 °C" → 28.5
-private func dxBatteryParseCelsius(_ text: String?) -> Double? {
+func dxBatteryParseCelsius(_ text: String?) -> Double? {
     dxBatteryParseDouble(text, units: ["°C"])
 }
 
 /// "4.06 V" → 4.06
-private func dxBatteryParseVolts(_ text: String?) -> Double? {
+func dxBatteryParseVolts(_ text: String?) -> Double? {
     dxBatteryParseDouble(text, units: [" V", "V"])
 }
 
 /// "0.63 A" → 0.63；"-0.63 A" → -0.63
-private func dxBatteryParseAmps(_ text: String?) -> Double? {
+func dxBatteryParseAmps(_ text: String?) -> Double? {
     dxBatteryParseDouble(text, units: [" A", "A"])
 }
 
 /// 功率/能量数值格式：<10 两位小数（4.77），≥10 一位小数（21.4）
 ///（MiniWatts 的 Formatting.watts 规则）。
-private func dxFormatPowerValue(_ value: Double) -> String {
+func dxFormatPowerValue(_ value: Double) -> String {
     if value < 10 { return String(format: "%.2f", value) }
     return String(format: "%.1f", value)
 }
 
 /// 分钟数格式："38 分钟" / "1 小时 12 分钟"。
-private func dxFormatMinutes(_ minutes: Double) -> String {
+/// 崩溃防卫（v1.6，2026-11-29）：分钟数不是有限数或过大时返回 "—"，
+/// 不进 Int()——Int(inf)/Int(nan)/Int(超范围) 会直接触发 Swift 陷阱。
+func dxFormatMinutes(_ minutes: Double) -> String {
+    guard minutes.isFinite, minutes <= 1_000_000 else { return "—" }
     let total = max(0, Int(minutes.rounded()))
     if total < 60 { return "\(total) 分钟" }
     return "\(total / 60) 小时 \(total % 60) 分钟"
 }
 
 /// 若干分钟后的时刻："21:30"。
-private func dxClockTime(afterMinutes minutes: Double) -> String {
+func dxClockTime(afterMinutes minutes: Double) -> String {
     let date = Date().addingTimeInterval(minutes * 60)
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")

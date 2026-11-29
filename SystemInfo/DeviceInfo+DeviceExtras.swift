@@ -32,10 +32,13 @@ extension DeviceInfo {
         ]
     }
 
-    // MARK: - 2. 电池补充项（追加到现有“电池”分组末尾，8 项）
+    // MARK: - 2. 电池补充项（追加到现有“电池”分组末尾，11 项）
 
     static func extraBatteryItems() -> [InfoItem] {
         let props = dx1SmartBatteryProperties()
+        // HID 快照（带 2 秒缓存）：充电器输入功率/电压/电流 + 电池温度中位数。
+        // HID 读不到时 hid 是 .empty，相关项显示“未获得数据”，不影响原有 8 项。
+        let hid = DeviceInfo.dx6HIDSnapshot()
 
         let maxCapacity = props.flatMap { dx1BatteryInt($0, "MaxCapacity") }
         let designCapacity = props.flatMap { dx1BatteryInt($0, "DesignCapacity") }
@@ -68,9 +71,12 @@ extension DeviceInfo {
             cycleCountText = "未获得数据"
         }
 
-        // 电池温度：原始值单位是 0.01°C
+        // 电池温度：HID 的 TG0B/TG0C/TG0H/TG0V 4 个全读到时取中位数
+        //（TG0B 充电时偏高，取最大值会虚高）；读不全就退回注册表单点原始值。
         let temperatureText: String
-        if let temperatureRaw {
+        if let median = hid.batteryTempMedian {
+            temperatureText = String(format: "%.1f°C", locale: Locale(identifier: "en_US_POSIX"), median)
+        } else if let temperatureRaw {
             temperatureText = String(format: "%.1f°C", locale: Locale(identifier: "en_US_POSIX"), Double(temperatureRaw) / 100.0)
         } else {
             temperatureText = "未获得数据"
@@ -95,6 +101,13 @@ extension DeviceInfo {
             healthText = "未获得数据"
         }
 
+        // 充电器输入功率/电压/电流（HID VQ0u × IQ0u）：与动态值 label 一字不差。
+        // 无线充电没有输入电流传感器，输入功率显示“未获得数据”（电源标签里
+        // 按任务要求显示“—”并注原因）；HID 读不到时三项都是“未获得数据”。
+        let chargerInputPowerText = hid.inputWatts.map { String(format: "%.1f W", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
+        let chargerInputVoltageText = hid.inputVolts.map { String(format: "%.2f V", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
+        let chargerInputCurrentText = hid.inputAmps.map { String(format: "%.2f A", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
+
         return [
             InfoItem(label: "电池容量", value: maxCapacityText),
             InfoItem(label: "设计容量", value: designCapacityText),
@@ -103,7 +116,10 @@ extension DeviceInfo {
             InfoItem(label: powerItem.label, value: powerItem.value),
             InfoItem(label: "电池健康度", value: healthText),
             InfoItem(label: "电池电压", value: voltageText),
-            InfoItem(label: "电池电流", value: currentText)
+            InfoItem(label: "电池电流", value: currentText),
+            InfoItem(label: "充电器输入功率", value: chargerInputPowerText),
+            InfoItem(label: "充电器输入电压", value: chargerInputVoltageText),
+            InfoItem(label: "充电器输入电流", value: chargerInputCurrentText)
         ]
     }
 
@@ -347,14 +363,18 @@ extension DeviceInfo {
     /// 这里不再单独提供，避免同一次刷新调两次 IOKit。
 
     /// 电池补充项动态值（2 秒定时刷新用，F3）：容量 / 设计容量 / 循环次数 /
-    /// 温度 / 充放电功率 / 健康度 / 电压 / 电流，全部参与动态刷新，不再只停在首次打开那一刻。
+    /// 温度 / 充放电功率 / 健康度 / 电压 / 电流 / 充电器输入功率 / 充电器输入电压 /
+    /// 充电器输入电流，全部参与动态刷新，不再只停在首次打开那一刻。
     /// 与 extraBatteryItems() 用完全相同的读取逻辑现算，label 与静态项一字不差
     ///（充放电功率的 label 会随插拔切换，刷新合并逻辑在 ContentView 里已处理）。
     /// 电压（mV → V，两位小数）和电流（mA → A，两位小数，充电为正、放电为负）
     /// 是同一趟 dx1SmartBatteryProperties() 里取的，不多调一次 IOKit。
     /// IOKit 读不到时整组返回“未获得数据”，下一次刷新再试。
+    /// HID 快照带 2 秒缓存：这里读一次，主列表、电源、温度、充电器各处
+    /// 同一窗口内共用，不重复做 HID I/O。
     static func extraBatteryDynamicValues() -> [DynamicValue] {
         let props = dx1SmartBatteryProperties()
+        let hid = DeviceInfo.dx6HIDSnapshot()
         let maxCapacity = props.flatMap { dx1BatteryInt($0, "MaxCapacity") }
         let designCapacity = props.flatMap { dx1BatteryInt($0, "DesignCapacity") }
         let cycleCount = props.flatMap { dx1BatteryInt($0, "CycleCount") }
@@ -366,7 +386,13 @@ extension DeviceInfo {
         let maxCapacityText = maxCapacity.map { "\($0) mAh" } ?? "未获得数据"
         let designCapacityText = designCapacity.map { "\($0) mAh" } ?? "未获得数据"
         let cycleCountText = cycleCount.map { "\($0) 次" } ?? "未获得数据"
-        let temperatureText = temperatureRaw.map { String(format: "%.1f°C", locale: Locale(identifier: "en_US_POSIX"), Double($0) / 100.0) } ?? "未获得数据"
+        // 电池温度：HID 4 键中位数优先（同 extraBatteryItems），读不全退回注册表单点。
+        let temperatureText: String
+        if let median = hid.batteryTempMedian {
+            temperatureText = String(format: "%.1f°C", locale: Locale(identifier: "en_US_POSIX"), median)
+        } else {
+            temperatureText = temperatureRaw.map { String(format: "%.1f°C", locale: Locale(identifier: "en_US_POSIX"), Double($0) / 100.0) } ?? "未获得数据"
+        }
         let voltageText = voltageRaw.map { String(format: "%.2f V", locale: Locale(identifier: "en_US_POSIX"), Double($0) / 1000.0) } ?? "未获得数据"
         let currentText = amperageRaw.map { String(format: "%.2f A", locale: Locale(identifier: "en_US_POSIX"), Double($0) / 1000.0) } ?? "未获得数据"
         let healthText: String
@@ -376,6 +402,9 @@ extension DeviceInfo {
         } else {
             healthText = "未获得数据"
         }
+        let chargerInputPowerText = hid.inputWatts.map { String(format: "%.1f W", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
+        let chargerInputVoltageText = hid.inputVolts.map { String(format: "%.2f V", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
+        let chargerInputCurrentText = hid.inputAmps.map { String(format: "%.2f A", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "未获得数据"
 
         return [
             DynamicValue(section: "电池", label: "电池容量", value: maxCapacityText),
@@ -385,7 +414,10 @@ extension DeviceInfo {
             DynamicValue(section: "电池", label: powerItem.label, value: powerItem.value),
             DynamicValue(section: "电池", label: "电池健康度", value: healthText),
             DynamicValue(section: "电池", label: "电池电压", value: voltageText),
-            DynamicValue(section: "电池", label: "电池电流", value: currentText)
+            DynamicValue(section: "电池", label: "电池电流", value: currentText),
+            DynamicValue(section: "电池", label: "充电器输入功率", value: chargerInputPowerText),
+            DynamicValue(section: "电池", label: "充电器输入电压", value: chargerInputVoltageText),
+            DynamicValue(section: "电池", label: "充电器输入电流", value: chargerInputCurrentText)
         ]
     }
 
@@ -398,6 +430,27 @@ extension DeviceInfo {
             return intValue
         }
         return nil
+    }
+
+    /// HID 充电器信息的注册表兜底：AppleSmartBattery 属性里的
+    /// AdapterDetails / AppleRawAdapterDetails（powerd 的
+    /// IOPSCopyExternalPowerAdapterDetails 拿不到时补缺的键）。
+    /// 供 DeviceInfo+HID.swift 用，internal（同模块可见）。
+    static func dx6BatteryRegistryAdapterDetails() -> [String: Any]? {
+        guard let props = dx1SmartBatteryProperties() else { return nil }
+        return (props["AdapterDetails"] as? [String: Any])
+            ?? (props["AppleRawAdapterDetails"] as? [String: Any])
+    }
+
+    /// 注册表单点电池温度（°C）：AppleSmartBattery 的 Temperature 键，
+    /// 原始值单位是 0.01 °C；合 plausibility（-40…150 °C）才返回。
+    /// 供温度标签用：HID 4 键中位数读不到时退回这个单点。
+    static func dx6RegistryBatteryTempCelsius() -> Double? {
+        guard let props = dx1SmartBatteryProperties(),
+              let raw = dx1BatteryInt(props, "Temperature") else { return nil }
+        let celsius = Double(raw) / 100.0
+        guard (-40.0...150.0).contains(celsius) else { return nil }
+        return celsius
     }
 
     /// 系统启动时间：开机时刻 = 现在 − systemUptime，格式 yyyy-MM-dd HH:mm:ss。
