@@ -47,7 +47,10 @@ extension DeviceInfo {
     /// NSObject.perform 遇到对象不响应的方法会抛 NSInvalidArgumentException
     ///（unrecognized selector），Swift 侧无 @try 兜底，直接 SIGABRT。
     /// 私有接口的 selector 苹果随时可能改名/删掉，必须先 responds(to:) 判断。
-    private static func dx5SafePerform(_ target: NSObjectProtocol, _ selector: Selector) -> Unmanaged<AnyObject>? {
+    private static func dx5SafePerform(_ target: AnyObject, _ selector: Selector) -> Unmanaged<AnyObject>? {
+        // target 是 AnyObject 而不是 NSObjectProtocol：defaultWorkspace 是类方法，
+        // 调用它要传类对象（NSObject.Type），而类对象不满足 NSObjectProtocol；
+        // AnyObject 既能接实例也能接类对象，运行时按 Objective-C 动态派发。
         guard target.responds(to: selector) else { return nil }
         return target.perform(selector)
     }
