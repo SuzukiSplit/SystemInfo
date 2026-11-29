@@ -187,7 +187,10 @@ extension DeviceInfo {
     /// 都返回 nil，调用方把对应项显示为“不可用”，绝不崩溃。
     /// 注意：不直接链接 IOKit，全程 dlopen + dlsym；用完的服务一定
     /// IOObjectRelease；属性字典按 CoreFoundation +1 Copy 规则
-    /// takeRetainedValue 交给 ARC；不用已废弃的 kIOMasterPortDefault，
+    /// takeRetainedValue 交给 ARC；matching 字典例外——它会被
+    /// IOServiceGetMatchingService 消耗，只能 takeUnretainedValue，
+    /// 否则 ARC 二次释放会崩（2026-11-29 真机已崩过一次）；
+    /// 不用已废弃的 kIOMasterPortDefault，
     /// kIOMainPortDefault 在 iOS 上就是 0，这里直接用 0。
     private static func dx1SmartBatteryProperties() -> [String: Any]? {
         guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL) else {
@@ -210,8 +213,13 @@ extension DeviceInfo {
         guard let matching else {
             return nil
         }
-        // IOServiceGetMatchingService 会接管（消耗）matching 字典，不再另行释放。
-        let matchingDict = matching.takeRetainedValue()
+        // IOServiceGetMatchingService 会接管（消耗）matching 字典，所以这里
+        // 绝不能用 takeRetainedValue 交给 ARC——ARC 会在函数结束时再释放
+        // 一次，IOKit 已经释放过一次了，二次释放就是野指针崩溃
+        // （2026-11-29 真机日志：启动 0.36 秒后在 objc_release 里崩，
+        // 崩的就是这一行交出去的字典）。用 takeUnretainedValue 只拿指针，
+        // 所有权直接交给 IOServiceGetMatchingService 消耗。
+        let matchingDict = matching.takeUnretainedValue()
         let service = getServiceFn(mainPort, matchingDict)
         guard service != 0 else {
             return nil
