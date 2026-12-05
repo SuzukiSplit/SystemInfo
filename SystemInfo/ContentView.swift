@@ -61,6 +61,9 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             viewModel.isAppActive = (phase == .active)
         }
+        // 全面液态玻璃化（2026-12-06）：iOS 26 以下给底栏加磨砂背景；
+        // iOS 26+ 不动它，编译后底栏自动是悬浮玻璃胶囊外观。
+        .applyGlassTabBar()
     }
 }
 

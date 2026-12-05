@@ -15,8 +15,10 @@ import Charts
 // 显示文案规则（2026-11-29）：没有权限 →“没有权限”；没拿到数据、
 // 但能用 →“未获得数据”；“不可用”只留给真正没有这项能力/接口的情况。
 // 拿不到的项显示 —（脚注写原因），绝不编假数据。
-// 液态玻璃只加在 Hero 面板外层，全部用 GlassStyle.swift 的 helper
-//（内部已包 #available(iOS 26, *)）。
+// 液态玻璃加在全部 Panel 卡片上（2026-12-06 全面液态玻璃化）：
+// MWPanel 默认 useGlass = true；iOS 26+ 真玻璃，iOS 16–25 用
+// .ultraThinMaterial 模拟，GlassStyle.swift 的 helper 里已包
+// #available(iOS 26, *)。
 // iOS 16.0+、Swift 5：不用 @Observable / .onChange(of:initial:) /
 // .containerRelativeFrame / nonisolated；Charts 是 iOS 16+，能用。
 // 已知：详情页打开时主列表定时器还在跑（它只刷主列表自己的全量，
@@ -122,7 +124,7 @@ struct BatteryDetailView: View {
 
     private var heroPanel: some View {
         GlassEffectContainerIfAvailable {
-            MWPanel(useGlass: true) {
+            MWPanel {
                 VStack(spacing: 14) {
                     ZStack {
                         // 57 根刻度（280°，从 130° 起；大刻度每 7 根）。
@@ -1201,7 +1203,7 @@ struct MWPanel<Content: View>: View {
     let useGlass: Bool
     let content: Content
 
-    init(title: String? = nil, icon: String? = nil, trailing: String? = nil, useGlass: Bool = false, @ViewBuilder content: () -> Content) {
+    init(title: String? = nil, icon: String? = nil, trailing: String? = nil, useGlass: Bool = true, @ViewBuilder content: () -> Content) {
         self.title = title
         self.icon = icon
         self.trailing = trailing
@@ -1237,14 +1239,15 @@ struct MWPanel<Content: View>: View {
     }
 }
 
-/// Panel 的卡片底：玻璃只在 Hero 用（iOS 26+ 真玻璃，低版本系统灰背景回落）；
-/// 其余面板是纯色卡片 + 1pt 描边，没有阴影。
+/// Panel 的卡片底：默认玻璃（iOS 26+ 真玻璃，低版本磨砂材质模拟，
+/// 圆角 18 与原来纯色卡片一致）；只有显式传 useGlass: false 时才是
+/// 纯色卡片 + 1pt 描边，没有阴影。
 struct MWCardBackground: ViewModifier {
     let useGlass: Bool
 
     func body(content: Content) -> some View {
         if useGlass {
-            content.applyGlassCard()
+            content.applyGlassCard(cornerRadius: 18)
         } else {
             content
                 .background(MWColor.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
