@@ -81,8 +81,8 @@ struct BatteryDetailView: View {
                 .background(MWBackdrop(glowColor: viewModel.glowColor))
             }
         }
-        .navigationTitle("电源")
-        .navigationBarTitleDisplayMode(.large)
+        // 标题由外面的 BatteryTabView 定（“电池”）；这里不再自己定，
+        // 不然切段时标题会跟着段名跳。
         .task {
             await viewModel.refresh()
         }

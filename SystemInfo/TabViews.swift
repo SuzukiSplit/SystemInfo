@@ -1,11 +1,11 @@
 import SwiftUI
 
-// MARK: - 温度 / 充电器 / 历史三个标签
+// MARK: - 温度段 / 充电器段（电池标签里的两段）/ 历史标签
 //
 // 版式与电源标签同一套 MiniWatts 组件（MWPanel / MWMetric / MWBarRow /
 // MWDetailRow / MWEmptyNote / MWThermalStatePanel / MWPowerChartView，
 // 都在 BatteryDetailView.swift 里，internal 共用，不再各写一套）。
-// 数据：温度、充电器两个标签各有一个自己的 ViewModel，每 2 秒读一次
+// 数据：温度、充电器两段各有一个自己的 ViewModel，每 2 秒读一次
 // DeviceInfo.dx6HIDSnapshot()（带 2 秒缓存，与主列表、电源标签同一窗口，
 // 不重复做 HID I/O）；历史标签没有自己的定时器，只读 App 级单例
 // BatteryChargeSession（进行中）+ BatteryHistoryStore（已结束会话与曲线）。
@@ -17,7 +17,7 @@ import SwiftUI
 // 注意：这里不画 MiniWatts 的热力图——只有一个电池温度中位数加一串
 // 传感器读数，没有位置数据，画示意图会误导；传感器只按名列表。
 
-// MARK: - 温度标签
+// MARK: - 温度段
 
 @MainActor
 final class ThermalViewModel: ObservableObject {
@@ -87,11 +87,9 @@ final class ThermalViewModel: ObservableObject {
 struct ThermalTabView: View {
     @StateObject private var viewModel: ThermalViewModel
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var shareViewModel: SystemInfoViewModel
 
-    init(liveRefreshEnabled: Binding<Bool>, shareViewModel: SystemInfoViewModel) {
+    init(liveRefreshEnabled: Binding<Bool>) {
         _viewModel = StateObject(wrappedValue: ThermalViewModel(liveRefreshEnabled: liveRefreshEnabled))
-        self.shareViewModel = shareViewModel
     }
 
     var body: some View {
@@ -114,13 +112,7 @@ struct ThermalTabView: View {
             }
             .background(MWBackdrop(glowColor: viewModel.glowColor))
         }
-        .navigationTitle("温度")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                ShareButton(viewModel: shareViewModel)
-            }
-        }
+        // 标题（“电池”）和分享按钮由外面的 BatteryTabView 定；这里不再自己定。
         .task {
             await viewModel.refresh()
         }
@@ -206,7 +198,7 @@ struct ThermalTabView: View {
     }
 }
 
-// MARK: - 充电器标签
+// MARK: - 充电器段
 
 @MainActor
 final class AdapterViewModel: ObservableObject {
@@ -350,11 +342,9 @@ struct MWProfileRow: View {
 struct AdapterTabView: View {
     @StateObject private var viewModel: AdapterViewModel
     @Environment(\.scenePhase) private var scenePhase
-    @ObservedObject var shareViewModel: SystemInfoViewModel
 
-    init(liveRefreshEnabled: Binding<Bool>, shareViewModel: SystemInfoViewModel) {
+    init(liveRefreshEnabled: Binding<Bool>) {
         _viewModel = StateObject(wrappedValue: AdapterViewModel(liveRefreshEnabled: liveRefreshEnabled))
-        self.shareViewModel = shareViewModel
     }
 
     var body: some View {
@@ -391,13 +381,7 @@ struct AdapterTabView: View {
             }
             .background(MWBackdrop(glowColor: viewModel.glowColor))
         }
-        .navigationTitle("充电器")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                ShareButton(viewModel: shareViewModel)
-            }
-        }
+        // 标题（“电池”）和分享按钮由外面的 BatteryTabView 定；这里不再自己定。
         .task {
             await viewModel.refresh()
         }

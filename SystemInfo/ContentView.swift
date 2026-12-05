@@ -1,18 +1,18 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 主界面（MiniWatts 式 5 标签）
+// MARK: - 主界面（3 标签：电池 / 设备 / 历史）
 //
-// 原先是单屏系统信息列表；2026-11-29 换成 MiniWatts 的 5 标签布局：
-// 电源（就是原来的电池详情页，9 段全在里面，不再另设详情页入口）、
-// 温度、充电器、设备（原来 12 组里的 11 组，电池组除外，电池在电源标签）、
-// 历史。
-// Erosion-CN 配置页已删，这次的新 TabView 是 5 个 MiniWatts 标签，
-// 不是原来那个“信息/配置”两标签。
+// 2026-11-29 是 MiniWatts 的 5 标签布局（电源、温度、充电器、设备、
+// 历史）；2026-12-06 按 HIG 并成 3 标签：电源、温度、充电器都是电池
+// 这一个对象下的三个子视图（HIG 分段控件那页：“switch between
+// closely related subviews”，地图那个例子就是这么用的），所以不再各
+// 占一个标签，收进“电池”标签里，顶部用分段选择器切换；设备（原来
+// 12 组里的 11 组，电池组除外）和历史不动。
 // 每个标签有自己的 NavigationStack（大标题）；分享按钮在每个标签的
-// 工具栏里（ShareButton，各标签共用）；实时刷新开关在电源标签顶部。
-// iOS 16 用老式 .tabItem；iOS 26+ 编译后底栏自动是悬浮玻璃胶囊外观
-//（MiniWatts 同款，不用自己画）。
+// 工具栏里（ShareButton，各标签共用）；实时刷新开关在电池标签的电源
+// 那一段顶部。iOS 16 用老式 .tabItem；iOS 26+ 编译后底栏自动是悬浮
+// 玻璃胶囊外观（MiniWatts 同款，不用自己画）。
 
 struct ContentView: View {
     @StateObject private var viewModel = SystemInfoViewModel()
@@ -20,29 +20,10 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            NavigationStack {
-                BatteryDetailView(liveRefreshEnabled: $viewModel.liveRefreshEnabled)
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    ShareButton(viewModel: viewModel)
+            BatteryTabView(liveRefreshEnabled: $viewModel.liveRefreshEnabled, shareViewModel: viewModel)
+                .tabItem {
+                    Label("电池", systemImage: "bolt.fill")
                 }
-            }
-            .tabItem {
-                Label("电源", systemImage: "bolt.fill")
-            }
-            NavigationStack {
-                ThermalTabView(liveRefreshEnabled: $viewModel.liveRefreshEnabled, shareViewModel: viewModel)
-            }
-            .tabItem {
-                Label("温度", systemImage: "thermometer.medium")
-            }
-            NavigationStack {
-                AdapterTabView(liveRefreshEnabled: $viewModel.liveRefreshEnabled, shareViewModel: viewModel)
-            }
-            .tabItem {
-                Label("充电器", systemImage: "powerplug.fill")
-            }
             DevicesTabView(viewModel: viewModel)
                 .tabItem {
                     Label("设备", systemImage: "square.stack.3d.up.fill")
@@ -64,6 +45,68 @@ struct ContentView: View {
         // 全面液态玻璃化（2026-12-06）：iOS 26 以下给底栏加磨砂背景；
         // iOS 26+ 不动它，编译后底栏自动是悬浮玻璃胶囊外观。
         .applyGlassTabBar()
+    }
+}
+
+// MARK: - 电池标签（电源 + 温度 + 充电器，HIG 分段控件）
+//
+// HIG 分段控件那页（developer.apple.com，2026-12-06 直接读过原文）：
+// “Use a segmented control to provide closely related choices that affect
+// an object, state, or view.”、“Consider a segmented control to switch
+// between closely related subviews.”，反例是“switching between completely
+// separate sections of an app, use a tab bar instead.”电源、温度、充电器
+// 是同一个对象（电池/充电系统）的三个子视图，标签页还是“电池”这一个地方，
+// 跟地图的地图/公交/卫星三段一个道理；段数 3（HIG：iPhone 上不超 5 段），
+// 纯文字段（HIG：一段里文字和图不要混用），段名都是名词（电源/温度/充电器）。
+// 标签栏那页苹果站抓不到原文（两次都报 unknown error），标签栏的规则
+// （只放必要标签、标签名尽量一个词、只做导航不做动作）是按搜索里多家引用
+// 的官方原文核的。
+// 分段器放在内容顶部、滚动区外面，切换时固定不动；三段各自的 ViewModel
+// 是各段自己的，切换走另一段时旧段销毁、定时器停，切回来重建再读一次
+// （HID 快照有 2 秒缓存，重读不贵）。
+
+enum BatterySegment: String, CaseIterable {
+    case power = "电源"
+    case thermal = "温度"
+    case adapter = "充电器"
+}
+
+struct BatteryTabView: View {
+    @State private var segment: BatterySegment = .power
+    @Binding var liveRefreshEnabled: Bool
+    @ObservedObject var shareViewModel: SystemInfoViewModel
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("电池", selection: $segment) {
+                    ForEach(BatterySegment.allCases, id: \.self) { seg in
+                        Text(seg.rawValue).tag(seg)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+                // 不用 switch：工程是 Swift 5.0 语言模式，switch 写进
+                // ViewBuilder 不一定能编过，if/else 是这份代码里本来就
+                // 在用的写法，稳。
+                if segment == .power {
+                    BatteryDetailView(liveRefreshEnabled: $liveRefreshEnabled)
+                } else if segment == .thermal {
+                    ThermalTabView(liveRefreshEnabled: $liveRefreshEnabled)
+                } else {
+                    AdapterTabView(liveRefreshEnabled: $liveRefreshEnabled)
+                }
+            }
+            .navigationTitle("电池")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    ShareButton(viewModel: shareViewModel)
+                }
+            }
+        }
     }
 }
 
@@ -125,7 +168,7 @@ struct DevicesTabView: View {
     }
 }
 
-// MARK: - 一键复制/分享按钮（5 个标签共用）
+// MARK: - 一键复制/分享按钮（3 个标签共用）
 
 /// 点一下：先把全部信息复制到剪贴板，再弹出系统分享框。
 /// 复制的文本取当前 sections，实时刷新开着时就是最新值。
